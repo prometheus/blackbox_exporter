@@ -93,10 +93,11 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 		useTLS = module.Unix.TLS
 	}
 
-	deadline, _ := ctx.Deadline()
-	if err := conn.SetDeadline(deadline); err != nil {
-		logger.Error("Error setting deadline", "err", err)
-		return false
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			logger.Error("Error setting deadline", "err", err)
+			return false
+		}
 	}
 
 	if useTLS {
