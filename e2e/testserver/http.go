@@ -17,10 +17,24 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 )
 
 func serveHTTP(l net.Listener) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	// Holds the response for ?d=<duration>, to keep a probe in flight.
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		d, err := time.ParseDuration(r.URL.Query().Get("d"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		select {
+		case <-time.After(d):
+			fmt.Fprintln(w, "ok")
+		case <-r.Context().Done():
+		}
+	})
 	fatal(http.Serve(l, mux))
 }

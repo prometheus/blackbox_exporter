@@ -191,3 +191,47 @@ func post(t *testing.T, u string) (int, string) {
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(b)
 }
+
+// TestGracefulShutdown checks that SIGTERM lets an in-flight probe finish before the exporter exits.
+func TestGracefulShutdown(t *testing.T) {
+	// A module for testserver's /slow endpoint, so a probe stays in flight.
+	const config = `
+modules:
+  http_slow:
+    prober: http
+    timeout: 30s
+`
+	require.NoError(t, os.WriteFile(filepath.Join(runDir, "config", "shutdown.yml"), []byte(config), 0o644))
+	container := project + "-shutdown"
+	base := "http://" + startExporter(t, "shutdown", nil, "--config.file=/config/shutdown.yml", "--log.prober=debug")
+	waitStatus(t, httpClient, base+"/-/healthy", http.StatusOK)
+
+	type result struct {
+		body string
+		err  error
+		at   time.Time
+	}
+	probe := make(chan result, 1)
+	go func() {
+		q := url.Values{"module": {"http_slow"}, "target": {"http://testserver:30080/slow?d=5s"}, "debug": {"true"}}
+		_, body, err := get(httpClient, base+"/probe?"+q.Encode())
+		probe <- result{body, err, time.Now()}
+	}()
+	// The exporter logs this when the probe request enters the handler.
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		require.Contains(ct, docker(t, "logs", container), "Beginning probe")
+	}, 10*time.Second, 50*time.Millisecond, "the probe never started")
+
+	// docker stop sends SIGTERM to the exporter.
+	stopped := time.Now()
+	docker(t, "stop", "-t", "15", container)
+
+	res := <-probe
+	require.NoError(t, res.err, "the in-flight probe was cut off by shutdown")
+	require.Contains(t, res.body, "Probe succeeded")
+	require.Contains(t, res.body, "probe_success 1")
+	require.True(t, res.at.After(stopped), "the probe finished before the signal")
+	require.Equal(t, "0", strings.TrimSpace(docker(t, "inspect", "-f", "{{.State.ExitCode}}", container)))
+	// Shutdown makes ListenAndServe return http.ErrServerClosed, which is not an error.
+	require.NotContains(t, docker(t, "logs", container), "Error starting HTTP server")
+}
