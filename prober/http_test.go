@@ -1468,7 +1468,8 @@ func multipartBodyHandler(t *testing.T, wantLength int) http.HandlerFunc {
 			t.Errorf("Unexpected Content-Length %d, expected %d", r.ContentLength, wantLength)
 		}
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			t.Fatalf("Unexpected multipart parse error: %v", err)
+			t.Errorf("Unexpected multipart parse error: %v", err)
+			return
 		}
 		if got := r.MultipartForm.Value["env"]; len(got) != 1 || got[0] != "prod" {
 			t.Errorf("Unexpected env field %q", got)
