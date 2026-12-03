@@ -16,6 +16,7 @@ package prober
 import (
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -623,35 +624,71 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 			}
 		}
 
-		// Since the configuration specifies a compression algorithm, blindly treat the response body as a
-		// compressed payload; if we cannot decompress it it's a failure because the configuration says we
-		// should expect the response to be compressed in that way.
-		if httpConfig.Compression != "" {
-			dec, err := getDecompressionReader(httpConfig.Compression, resp.Body)
-			if err != nil {
-				logger.Error("Failed to get decompressor for HTTP response body", "err", err)
-				success = false
-			} else if dec != nil {
-				// Since we are replacing the original resp.Body with the decoder, we need to make sure
-				// we close the original body. We cannot close it right away because the decompressor
-				// might not have read it yet.
-				defer func(c io.Closer) {
-					err := c.Close()
-					if err != nil {
-						// At this point we cannot really do anything with this error, but log
-						// it in case it contains useful information as to what's the problem.
-						logger.Error("Error while closing response from server", "err", err)
-					}
-				}(resp.Body)
+		originalBody := resp.Body
+		if !requestErrored {
+			defer func() {
+				if err := originalBody.Close(); err != nil {
+					logger.Error("Error while closing response from server", "err", err)
+				}
+			}()
+		}
 
+		finalRequest := request
+		if resp.Request != nil {
+			finalRequest = resp.Request
+		}
+		// Without explicit compression or negotiation, keep the transport's response body unchanged.
+		encoding := httpConfig.Compression
+		if requestErrored || finalRequest.Method == http.MethodHead || resp.StatusCode < 200 ||
+			resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusResetContent || resp.StatusCode == http.StatusNotModified {
+			// A refused redirect has a closed body; for bodyless responses the encoding is only metadata.
+			encoding = ""
+		} else if acceptEncodings := finalRequest.Header.Values("Accept-Encoding"); encoding == "" && len(acceptEncodings) > 0 {
+			contentEncoding := strings.Join(resp.Header.Values("Content-Encoding"), ",")
+			hasCoding := false
+			encoding = "identity"
+			for coding := range strings.SplitSeq(contentEncoding, ",") {
+				coding = strings.TrimSpace(coding)
+				if coding == "" {
+					continue
+				}
+				if hasCoding {
+					logger.Error("Multiple Content-Encoding values are not supported", "encoding", contentEncoding)
+					success = false
+					encoding = ""
+					break
+				}
+				encoding = coding
+				hasCoding = true
+			}
+			if encoding != "" {
+				acceptEncoding := strings.Join(acceptEncodings, ",")
+				if !config.AcceptsEncoding(encoding, acceptEncoding) {
+					logger.Error("Response encoding not permitted by Accept-Encoding", "encoding", encoding, "accept_encoding", acceptEncoding)
+					success = false
+					encoding = ""
+				}
+			}
+		}
+
+		if encoding != "" && !strings.EqualFold(encoding, "identity") {
+			dec, err := getDecompressionReader(encoding, originalBody, httpConfig.Compression == "")
+			if err != nil {
+				logger.Error("Failed to get decompressor for HTTP response body", "encoding", encoding, "err", err)
+				success = false
+			} else {
+				defer func() {
+					if err := dec.Close(); err != nil {
+						logger.Error("Error while closing decompressor", "err", err)
+					}
+				}()
 				resp.Body = dec
 			}
 		}
 
 		// If there's a configured body_size_limit, wrap the body in the response in a http.MaxBytesReader.
 		// This will read up to BodySizeLimit bytes from the body, and return an error if the response is
-		// larger. It forwards the Close call to the original resp.Body to make sure the TCP connection is
-		// correctly shut down. The limit is applied _after decompression_ if applicable.
+		// larger. The limit is applied _after decompression_ if applicable.
 		if httpConfig.BodySizeLimit > 0 {
 			resp.Body = http.MaxBytesReader(nil, resp.Body, int64(httpConfig.BodySizeLimit))
 		}
@@ -684,13 +721,6 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 			}
 
 			respBodyBytes = byteCounter.n
-
-			if err := byteCounter.Close(); err != nil {
-				// We have already read everything we could from the server, maybe even uncompressed the
-				// body. The error here might be either a decompression error or a TCP error. Log it in
-				// case it contains useful information as to what's the problem.
-				logger.Error("Error while closing response from server", "error", err.Error())
-			}
 		}
 
 		// At this point body is fully read and we can write end time.
@@ -788,19 +818,20 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 	return
 }
 
-func getDecompressionReader(algorithm string, origBody io.ReadCloser) (io.ReadCloser, error) {
+func getDecompressionReader(algorithm string, origBody io.ReadCloser, negotiated bool) (io.ReadCloser, error) {
 	switch strings.ToLower(algorithm) {
 	case "br":
 		return io.NopCloser(brotli.NewReader(origBody)), nil
 
 	case "deflate":
+		if negotiated {
+			return zlib.NewReader(origBody)
+		}
+		// Preserve the raw DEFLATE format used by explicit compression configurations.
 		return flate.NewReader(origBody), nil
 
-	case "gzip":
+	case "gzip", "x-gzip":
 		return gzip.NewReader(origBody)
-
-	case "identity", "":
-		return origBody, nil
 
 	default:
 		return nil, errors.New("unsupported compression algorithm")

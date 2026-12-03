@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -279,16 +280,14 @@ func TestContentLength(t *testing.T) {
 	}
 }
 
-// TestHandlingOfCompressionSetting verifies that the "compression"
-// setting is handled correctly: content is decompressed only if
-// compression is specified, and only the specified compression
-// algorithm is handled.
+// TestHandlingOfCompressionSetting covers explicit and negotiated response decoding.
 func TestHandlingOfCompressionSetting(t *testing.T) {
 	type testdata struct {
 		contentLength          int
 		uncompressedBodyLength int
 		handler                http.HandlerFunc
 		expectFailure          bool
+		wantLog                string
 		httpConfig             config.HTTPProbe
 	}
 
@@ -472,27 +471,127 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 				},
 			}
 		}(),
+	}
 
-		"compressed content without compression setting": func() testdata {
-			msg := testmsg
+	negotiated := testcases["accept gzip"]
+	negotiated.httpConfig.Compression = ""
+	negotiated.httpConfig.Headers = map[string]string{"Accept-Encoding": "GZIP; foo=bar; q=0.5"}
+	testcases["negotiated gzip"] = negotiated
+	negotiated.expectFailure = true
+	negotiated.uncompressedBodyLength = negotiated.contentLength
+	negotiated.wantLog = "Response encoding not permitted by Accept-Encoding"
+	negotiated.httpConfig.Headers = map[string]string{"Accept-Encoding": ""}
+	testcases["gzip with empty Accept-Encoding"] = negotiated
+	negotiated.httpConfig.Headers = map[string]string{"Accept-Encoding": "gzip; q=0, *"}
+	testcases["explicitly rejected gzip"] = negotiated
+
+	raw := testcases["gzip"]
+	raw.httpConfig.Compression = ""
+	raw.uncompressedBodyLength = raw.contentLength
+	testcases["gzip without negotiation stays compressed"] = raw
+
+	for _, status := range []int{200, 204, 304, 302} {
+		probe := config.HTTPProbe{
+			IPProtocolFallback: true,
+			ValidStatusCodes:   []int{status},
+			Headers:            map[string]string{"Accept-Encoding": "gzip"},
+		}
+		if status == http.StatusOK {
+			probe.Method = http.MethodHead
+		}
+		testcases[fmt.Sprintf("encoding metadata on HEAD or status %d", status)] = testdata{
+			httpConfig: probe,
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", "0")
+				if status == http.StatusFound {
+					w.Header().Set("Location", "/elsewhere")
+				}
+				w.WriteHeader(status)
+			},
+		}
+	}
+
+	for _, tc := range []struct {
+		coding, accept string
+		payload        []byte
+		wantFailure    bool
+	}{
+		{"x-gzip", "gzip", nil, false},
+		{"deflate", "deflate", nil, false},
+		{"identity", "gzip", testmsg, false},
+		{"", "identity;q=0, gzip", testmsg, true},
+		{"identity", "*;q=0", testmsg, true},
+		{"zstd", "zstd", testmsg, true},
+		{"gzip", "gzip", []byte{}, true},
+	} {
+		payload := tc.payload
+		if payload == nil {
 			var buf bytes.Buffer
-			enc := gzip.NewWriter(&buf)
-			enc.Write(msg)
-			enc.Close()
-			return testdata{
-				expectFailure:          false,
-				contentLength:          buf.Len(),
-				uncompressedBodyLength: buf.Len(), // content won't be uncompressed
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Add("Content-Encoding", "gzip")
-					w.WriteHeader(http.StatusOK)
-					w.Write(buf.Bytes())
-				},
-				httpConfig: config.HTTPProbe{
-					IPProtocolFallback: true,
-				},
+			var writer io.WriteCloser
+			if tc.coding == "deflate" {
+				writer = zlib.NewWriter(&buf)
+			} else {
+				writer = gzip.NewWriter(&buf)
 			}
-		}(),
+			if _, err := writer.Write(testmsg); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			payload = buf.Bytes()
+		}
+		wantLen := len(testmsg)
+		if tc.wantFailure {
+			wantLen = len(payload)
+		}
+		testcases[fmt.Sprintf("response %q for accept %q", tc.coding, tc.accept)] = testdata{
+			httpConfig:             config.HTTPProbe{IPProtocolFallback: true, Headers: map[string]string{"Accept-Encoding": tc.accept}},
+			contentLength:          len(payload),
+			uncompressedBodyLength: wantLen,
+			expectFailure:          tc.wantFailure,
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				if tc.coding != "" {
+					w.Header().Set("Content-Encoding", tc.coding)
+				}
+				w.Write(payload)
+			},
+		}
+	}
+
+	var stackedBody bytes.Buffer
+	br := brotli.NewWriter(&stackedBody)
+	gz := gzip.NewWriter(br)
+	if _, err := gz.Write(testmsg); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := br.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, values := range map[string][]string{
+		"comma-separated content encodings": {"gzip, br"},
+		"repeated content encoding headers": {"gzip", "br"},
+	} {
+		testcases[name] = testdata{
+			contentLength:          stackedBody.Len(),
+			uncompressedBodyLength: stackedBody.Len(),
+			expectFailure:          true,
+			wantLog:                "Multiple Content-Encoding values are not supported",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				for _, value := range values {
+					w.Header().Add("Content-Encoding", value)
+				}
+				w.Write(stackedBody.Bytes())
+			},
+			httpConfig: config.HTTPProbe{
+				IPProtocolFallback: true,
+				Headers:            map[string]string{"Accept-Encoding": "gzip, br"},
+			},
+		}
 	}
 
 	for name, tc := range testcases {
@@ -517,6 +616,9 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 				t.Fatalf("probe failed unexpectedly: %s", logbuf.String())
 			} else if tc.expectFailure && result {
 				t.Fatalf("probe succeeded unexpectedly: %s", logbuf.String())
+			}
+			if tc.wantLog != "" && !strings.Contains(logbuf.String(), tc.wantLog) {
+				t.Fatalf("expected log %q, got: %s", tc.wantLog, logbuf.String())
 			}
 
 			mfs, err := registry.Gather()
