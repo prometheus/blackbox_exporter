@@ -99,7 +99,7 @@ func getTLSCipher(state *tls.ConnectionState) string {
 
 func getTLSKeyExchange(state *tls.ConnectionState) string {
 	if state.CurveID == 0 {
-		return "none"
+		return "legacy_RSA"
 	}
 	return state.CurveID.String()
 }
