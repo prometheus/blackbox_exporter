@@ -96,3 +96,10 @@ func getTLSVersion(state *tls.ConnectionState) string {
 func getTLSCipher(state *tls.ConnectionState) string {
 	return tls.CipherSuiteName(state.CipherSuite)
 }
+
+func getTLSKeyExchange(state *tls.ConnectionState) string {
+	if state.CurveID == 0 {
+		return "none"
+	}
+	return state.CurveID.String()
+}
