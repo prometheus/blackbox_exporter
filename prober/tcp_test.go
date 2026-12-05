@@ -122,11 +122,12 @@ func TestTCPConnectionWithTLS(t *testing.T) {
 
 		// Immediately upgrade to TLS.
 		tlsConfig := &tls.Config{
-			ServerName:   "localhost",
-			Certificates: []tls.Certificate{testcert},
-			MinVersion:   tls.VersionTLS12,
-			MaxVersion:   tls.VersionTLS12,
-			CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+			ServerName:       "localhost",
+			Certificates:     []tls.Certificate{testcert},
+			MinVersion:       tls.VersionTLS12,
+			MaxVersion:       tls.VersionTLS12,
+			CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+			CurvePreferences: []tls.CurveID{tls.CurveP256},
 		}
 		tlsConn := tls.Server(conn, tlsConfig)
 		defer tlsConn.Close()
@@ -192,6 +193,9 @@ func TestTCPConnectionWithTLS(t *testing.T) {
 		"probe_tls_cipher_info": {
 			"cipher": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
 		},
+		"probe_tls_key_exchange_info": {
+			"key_exchange": "CurveP256",
+		},
 	}
 	checkRegistryLabels(expectedLabels, mfs, t)
 
@@ -201,6 +205,7 @@ func TestTCPConnectionWithTLS(t *testing.T) {
 		"probe_ssl_last_chain_info":      1,
 		"probe_tls_version_info":         1,
 		"probe_tls_cipher_info":          1,
+		"probe_tls_key_exchange_info":    1,
 	}
 	checkRegistryResults(expectedResults, mfs, t)
 }
@@ -409,11 +414,12 @@ func TestTCPConnectionQueryResponseStartTLS(t *testing.T) {
 
 		// Do the server-side upgrade to TLS.
 		tlsConfig := &tls.Config{
-			ServerName:   "localhost",
-			Certificates: []tls.Certificate{testcert},
-			MinVersion:   tls.VersionTLS12,
-			MaxVersion:   tls.VersionTLS12,
-			CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+			ServerName:       "localhost",
+			Certificates:     []tls.Certificate{testcert},
+			MinVersion:       tls.VersionTLS12,
+			MaxVersion:       tls.VersionTLS12,
+			CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+			CurvePreferences: []tls.CurveID{tls.CurveP256},
 		}
 		tlsConn := tls.Server(conn, tlsConfig)
 		if err := tlsConn.Handshake(); err != nil {
@@ -445,12 +451,16 @@ func TestTCPConnectionQueryResponseStartTLS(t *testing.T) {
 	expectedResults := map[string]float64{
 		"probe_ssl_earliest_cert_expiry": float64(certExpiry.Unix()),
 		"probe_tls_cipher_info":          1,
+		"probe_tls_key_exchange_info":    1,
 	}
 	checkRegistryResults(expectedResults, mfs, t)
 
 	expectedLabels := map[string]map[string]string{
 		"probe_tls_cipher_info": {
 			"cipher": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+		},
+		"probe_tls_key_exchange_info": {
+			"key_exchange": "CurveP256",
 		},
 	}
 	checkRegistryLabels(expectedLabels, mfs, t)

@@ -91,10 +91,11 @@ func TestUnixConnectionWithTLSAndCRL(t *testing.T) {
 		}
 		defer conn.Close()
 		tlsConn := tls.Server(conn, &tls.Config{
-			Certificates: []tls.Certificate{serverTLSCert(leafKey, leaf, ca)},
-			MinVersion:   tls.VersionTLS12,
-			MaxVersion:   tls.VersionTLS12,
-			CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+			Certificates:     []tls.Certificate{serverTLSCert(leafKey, leaf, ca)},
+			MinVersion:       tls.VersionTLS12,
+			MaxVersion:       tls.VersionTLS12,
+			CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+			CurvePreferences: []tls.CurveID{tls.CurveP256},
 		})
 		defer tlsConn.Close()
 		if err := tlsConn.Handshake(); err == nil {
@@ -129,13 +130,17 @@ func TestUnixConnectionWithTLSAndCRL(t *testing.T) {
 	}
 
 	expectedResults := map[string]float64{
-		"probe_tls_cipher_info": 1,
+		"probe_tls_cipher_info":       1,
+		"probe_tls_key_exchange_info": 1,
 	}
 	checkRegistryResults(expectedResults, mfs, t)
 
 	expectedLabels := map[string]map[string]string{
 		"probe_tls_cipher_info": {
 			"cipher": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+		},
+		"probe_tls_key_exchange_info": {
+			"key_exchange": "CurveP256",
 		},
 	}
 	checkRegistryLabels(expectedLabels, mfs, t)

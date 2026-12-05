@@ -1522,6 +1522,45 @@ func TestSucceedIfSelfSignedCA(t *testing.T) {
 	checkRegistryResults(expectedResults, mfs, t)
 }
 
+func TestHTTPTLSCipherInfoLabels(t *testing.T) {
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
+	ts.TLS = &tls.Config{
+		MinVersion:       tls.VersionTLS12,
+		MaxVersion:       tls.VersionTLS12,
+		CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+		CurvePreferences: []tls.CurveID{tls.CurveP256},
+	}
+	ts.StartTLS()
+	defer ts.Close()
+
+	registry := prometheus.NewRegistry()
+	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := ProbeHTTP(testCTX, ts.URL,
+		config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{
+			IPProtocolFallback: true,
+			HTTPClientConfig: pconfig.HTTPClientConfig{
+				TLSConfig: pconfig.TLSConfig{InsecureSkipVerify: true},
+			},
+		}}, registry, promslog.NewNopLogger())
+	if !result {
+		t.Fatal("Probe failed unexpectedly")
+	}
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedLabels := map[string]map[string]string{
+		"probe_tls_cipher_info": {
+			"cipher": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+		},
+		"probe_tls_key_exchange_info": {
+			"key_exchange": "CurveP256",
+		},
+	}
+	checkRegistryLabels(expectedLabels, mfs, t)
+}
+
 func TestTLSConfigIsIgnoredForPlainHTTP(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
