@@ -15,6 +15,7 @@ package prober
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"log/slog"
 	"net"
@@ -124,6 +125,11 @@ func ProbeWebsocket(ctx context.Context, target string, module config.Module, re
 	defer connection.Close()
 
 	isConnected.Set(1)
+
+	if _, isTLS := connection.NetConn().(*tls.Conn); !isTLS && len(module.Websocket.PinnedPublicKeyHashes) > 0 {
+		logger.Error("Connection is not over TLS, so pinned_public_key_hashes could not be checked")
+		return false
+	}
 
 	if len(module.Websocket.QueryResponse) > 0 {
 		transferStart := time.Now()

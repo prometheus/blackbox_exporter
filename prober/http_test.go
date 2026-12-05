@@ -1687,6 +1687,24 @@ func TestHTTPPinnedPublicKeyHashes(t *testing.T) {
 	}
 }
 
+func TestHTTPPinnedPublicKeyHashesWithoutTLS(t *testing.T) {
+	_, _, pin := generatePinnedTLSTestCert(t)
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+	}))
+	defer ts.Close()
+
+	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := ProbeHTTP(testCTX, ts.URL,
+		config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{
+			IPProtocolFallback:    true,
+			PinnedPublicKeyHashes: []string{pin},
+		}}, prometheus.NewRegistry(), promslog.NewNopLogger())
+	if result {
+		t.Fatal("Expected probe of a plain HTTP target with pinned_public_key_hashes to fail")
+	}
+}
+
 func TestHTTPCRLUnreachableReportsUnavailable(t *testing.T) {
 	// CRL responder that hangs until the probe context is cancelled,
 	// reproducing a "context deadline exceeded" during the CRL fetch.

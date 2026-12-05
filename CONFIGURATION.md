@@ -163,6 +163,8 @@ then a single address is selected to test, using the following logic:
   # one of these hashes. A hash is the base64-encoded SHA-256 hash of the certificate's
   # DER-encoded SubjectPublicKeyInfo, as in RFC 7469. Pinning a root or intermediate CA
   # together with a backup key is recommended over pinning the leaf certificate.
+  # The probe also fails if the final request is not over TLS, for example for an
+  # http:// target or a redirect to one, because the hashes cannot be checked.
   # Cannot be used with insecure_skip_verify.
   pinned_public_key_hashes:
     [ - <string>, ... ]
@@ -503,6 +505,8 @@ query_response:
 
   # Probe fails unless a certificate in the verified TLS chain has a public key matching
   # one of these hashes. See pinned_public_key_hashes in <http_probe> for the format.
+  # The probe also fails for a ws:// target, because the hashes cannot be checked.
+  # Cannot be used with insecure_skip_verify.
   pinned_public_key_hashes:
     [ - <string>, ... ]
 

@@ -357,3 +357,27 @@ func TestProbeWebsocketWithPinnedPublicKeyHashes(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeWebsocketWithPinnedPublicKeyHashesWithoutTLS(t *testing.T) {
+	_, _, pin := generatePinnedTLSTestCert(t)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		conn.Close()
+	}))
+	defer s.Close()
+	target := strings.Replace(s.URL, "http://", "ws://", 1)
+
+	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := ProbeWebsocket(testCTX, target,
+		config.Module{Timeout: time.Second, Websocket: config.WebsocketProbe{
+			IPProtocol:            "ip4",
+			PinnedPublicKeyHashes: []string{pin},
+		}}, prometheus.NewRegistry(), promslog.NewNopLogger())
+	if result {
+		t.Fatal("Expected probe of a ws:// target with pinned_public_key_hashes to fail")
+	}
+}

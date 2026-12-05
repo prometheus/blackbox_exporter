@@ -798,6 +798,9 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 	} else if httpConfig.FailIfNotSSL && success {
 		logger.Error("Final request was not over SSL")
 		success = false
+	} else if len(httpConfig.PinnedPublicKeyHashes) > 0 && success {
+		logger.Error("Final request was not over TLS, so pinned_public_key_hashes could not be checked")
+		success = false
 	}
 
 	statusCodeGauge.Set(float64(resp.StatusCode))
