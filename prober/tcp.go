@@ -71,7 +71,7 @@ func dialTCP(ctx context.Context, target string, module config.Module, registry 
 
 	if len(tlsConfig.ServerName) == 0 {
 		// If there is no `server_name` in tls_config, use
-		// targetAddress as TLS-servername. Normally tls.DialWithDialer
+		// targetAddress as TLS-servername. Normally tls.Dialer
 		// would do this for us, but we pre-resolved the name by
 		// `chooseProtocol` and pass the IP-address for dialing (prevents
 		// resolving twice).
@@ -79,11 +79,9 @@ func dialTCP(ctx context.Context, target string, module config.Module, registry 
 		// via tlsConfig to enable hostname verification.
 		tlsConfig.ServerName = targetAddress
 	}
-	timeoutDeadline, _ := ctx.Deadline()
-	dialer.Deadline = timeoutDeadline
-
 	logger.Debug("Dialing TCP with TLS")
-	return tls.DialWithDialer(dialer, dialProtocol, dialTarget, tlsConfig)
+	tlsDialer := tls.Dialer{NetDialer: dialer, Config: tlsConfig}
+	return tlsDialer.DialContext(ctx, dialProtocol, dialTarget)
 }
 
 func ProbeTCP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) bool {

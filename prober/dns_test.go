@@ -611,6 +611,23 @@ func TestDNSProtocol(t *testing.T) {
 // TestDNSMetrics checks that calling ProbeDNS populates the expected
 // set of metrics for a DNS probe, but it does not test that those
 // metrics contain specific values.
+func TestDNSWithoutContextDeadline(t *testing.T) {
+	server, addr := startDNSServer("udp", recursiveDNSHandler)
+	defer server.Shutdown()
+
+	_, port, _ := net.SplitHostPort(addr.String())
+	module := config.Module{DNS: config.DNSProbe{
+		IPProtocol:        "ip4",
+		TransportProtocol: "udp",
+		QueryName:         "example.com",
+		Recursion:         true,
+	}}
+
+	if !ProbeDNS(context.Background(), net.JoinHostPort("127.0.0.1", port), module, prometheus.NewRegistry(), promslog.NewNopLogger()) {
+		t.Fatal("expected a successful DNS probe without a context deadline")
+	}
+}
+
 func TestDNSMetrics(t *testing.T) {
 	server, addr := startDNSServer("udp", recursiveDNSHandler)
 	defer server.Shutdown()
