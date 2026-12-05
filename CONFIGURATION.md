@@ -116,6 +116,14 @@ then a single address is selected to test, using the following logic:
   # other hand, `compression: gzip` and `Accept-Encoding: br, identity` is NOT a valid
   # configuration, because you are asking for gzip to NOT be returned, and trying to decompress
   # whatever the server returns is likely going to fail.
+  #
+  # If compression is unset and the request sets Accept-Encoding, the prober decodes a
+  # single supported content encoding that the header permits. The probe fails if the
+  # declared encoding is not permitted or supported, or if multiple encodings are declared.
+  # gzip and x-gzip are equivalent. Negotiated deflate uses the HTTP zlib format;
+  # explicit compression: deflate retains the legacy raw DEFLATE format.
+  # Unencoded responses are accepted unless identity is excluded. No decoding is
+  # attempted for bodyless responses (such as HEAD or 304) or unfollowed redirects.
   [ compression: <string> | default = "" ]
 
   # Whether or not the probe will follow any redirects.
