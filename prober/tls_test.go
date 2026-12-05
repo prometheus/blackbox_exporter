@@ -1,4 +1,4 @@
-// Copyright 2026 The Prometheus Authors
+// Copyright The Prometheus Authors
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -24,7 +24,7 @@ func TestGetTLSKeyExchange(t *testing.T) {
 		curveID tls.CurveID
 		want    string
 	}{
-		{"no group", 0, "none"},
+		{"no group", 0, "legacy_RSA"},
 		{"elliptic curve", tls.CurveP256, "CurveP256"},
 		{"x25519", tls.X25519, "X25519"},
 		{"hybrid post-quantum", tls.X25519MLKEM768, "X25519MLKEM768"},
