@@ -23,7 +23,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -667,53 +666,48 @@ func (s *WebsocketProbe) UnmarshalYAML(unmarshal func(any) error) error {
 // header. It doesn't need to be the most preferred encoding, but it MUST
 // be included in the preferred encodings.
 func isCompressionAcceptEncodingValid(encoding, acceptEncoding string) bool {
-	// unspecified compression + any encoding value is valid
-	// any compression + no accept encoding is valid
-	if encoding == "" || acceptEncoding == "" {
-		return true
+	return encoding == "" || AcceptsEncoding(encoding, acceptEncoding)
+}
+
+// AcceptsEncoding reports whether the header permits the given encoding.
+// An explicit match takes precedence over a wildcard; duplicates use the highest quality.
+func AcceptsEncoding(encoding, acceptEncoding string) bool {
+	normalize := func(coding string) string {
+		if strings.EqualFold(coding, "x-gzip") {
+			return "gzip"
+		}
+		return coding
 	}
+	encoding = normalize(encoding)
+	quality, wildcardQuality := -1.0, -1.0
+	for entry := range strings.SplitSeq(acceptEncoding, ",") {
+		coding, params, _ := strings.Cut(entry, ";")
+		coding = normalize(strings.TrimSpace(coding))
+		if coding == "" || (coding != "*" && !strings.EqualFold(coding, encoding)) {
+			continue
+		}
 
-	type encodingQuality struct {
-		encoding string
-		quality  float32
-	}
-
-	var encodings []encodingQuality
-
-	for parts := range strings.SplitSeq(acceptEncoding, ",") {
-		var e encodingQuality
-
-		if idx := strings.LastIndexByte(parts, ';'); idx == -1 {
-			e.encoding = strings.TrimSpace(parts)
-			e.quality = 1.0
-		} else {
-			parseQuality := func(str string) float32 {
-				q, err := strconv.ParseFloat(str, 32)
-				if err != nil {
-					return 0
-				}
-				return float32(math.Round(q*1000) / 1000)
+		q := 1.0
+		for param := range strings.SplitSeq(params, ";") {
+			name, value, _ := strings.Cut(param, "=")
+			if !strings.EqualFold(strings.TrimSpace(name), "q") {
+				continue
 			}
-
-			e.encoding = strings.TrimSpace(parts[:idx])
-
-			q := strings.TrimSpace(parts[idx+1:])
-			q = strings.TrimPrefix(q, "q=")
-			e.quality = parseQuality(q)
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			q = 0
+			if err == nil && parsed >= 0 && parsed <= 1 {
+				q = math.Round(parsed*1000) / 1000
+			}
+			break
 		}
-
-		encodings = append(encodings, e)
-	}
-
-	sort.SliceStable(encodings, func(i, j int) bool {
-		return encodings[j].quality < encodings[i].quality
-	})
-
-	for _, e := range encodings {
-		if encoding == e.encoding || e.encoding == "*" {
-			return e.quality > 0
+		if coding == "*" {
+			wildcardQuality = max(wildcardQuality, q)
+		} else {
+			quality = max(quality, q)
 		}
 	}
-
-	return false
+	if quality >= 0 {
+		return quality > 0
+	}
+	return wildcardQuality > 0 || (wildcardQuality < 0 && strings.EqualFold(encoding, "identity"))
 }

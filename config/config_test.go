@@ -30,6 +30,25 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestLoadCompressionWithEmptyAcceptEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name, probe string
+		wantErr     bool
+	}{
+		{"missing header allows gzip", `{compression: gzip}`, false},
+		{"empty header rejects gzip", `{compression: gzip, headers: {Accept-Encoding: ""}}`, true},
+		{"empty header allows identity", `{compression: identity, headers: {Accept-Encoding: ""}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config
+			err := yaml.Unmarshal([]byte("modules:\n  web:\n    prober: http\n    http: "+tc.probe), &cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("unexpected config result: err=%v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestLoadBadConfigs(t *testing.T) {
 	sc := NewSafeConfig(prometheus.NewRegistry())
 	tests := []struct {
@@ -202,6 +221,26 @@ func TestIsEncodingAcceptable(t *testing.T) {
 		"trivial, quality": {
 			input:          "gzip",
 			acceptEncoding: "gzip;q=1.0",
+			expected:       true,
+		},
+		"quality after extension parameter": {
+			input:          "gzip",
+			acceptEncoding: "gzip; foo=bar; q=0.5",
+			expected:       true,
+		},
+		"zero quality before extension parameter": {
+			input:          "gzip",
+			acceptEncoding: "gzip; q=0; foo=bar, *",
+			expected:       false,
+		},
+		"duplicate encodings use highest quality": {
+			input:          "gzip",
+			acceptEncoding: "gzip;q=0.5, gzip;q=0",
+			expected:       true,
+		},
+		"duplicate encodings use highest quality in reverse order": {
+			input:          "gzip",
+			acceptEncoding: "gzip;q=0, gzip;q=0.5",
 			expected:       true,
 		},
 		"first": {

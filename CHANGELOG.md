@@ -2,7 +2,7 @@
 
 BREAKING CHANGES:
 
-* [CHANGE]
+* [CHANGE] HTTP probes with an explicit `Accept-Encoding` header and no `compression` setting now decode negotiated response bodies. Unsupported, stacked or unacceptable content encodings fail the probe; advertise only encodings the prober can decode.
 * [FEATURE]
 * [ENHANCEMENT]
 * [BUGFIX]
