@@ -39,6 +39,7 @@ func TestQueryResponseLabels(t *testing.T) {
 		{name: "no labels"},
 		{name: "empty name", labels: []string{""}},
 		{name: "reserved name", labels: []string{"__reserved__"}},
+		{name: "reserved prefix only", labels: []string{"__reserved"}},
 		{name: "invalid UTF-8", labels: []string{"\xff"}},
 		{name: "duplicate name", labels: []string{"version", "other", "version"}},
 		{name: "valid names", labels: []string{"version", "Version", "_", "_private", "版本", "0", "a.b", "a__b"}},

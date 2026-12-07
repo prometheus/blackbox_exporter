@@ -620,6 +620,7 @@ func (s *QueryResponse) UnmarshalYAML(unmarshal func(any) error) error {
 	if s.Expect.Regexp != nil && s.ExpectBytes != "" {
 		return errors.New("expect and expect_bytes are mutually exclusive")
 	}
+	// TODO(electron0zero): define a proper validate interface for the prober config instead of doing validation here.
 	labelNames := make(map[string]struct{}, len(s.Labels))
 	for _, label := range s.Labels {
 		if !model.UTF8Validation.IsValidLabelName(label.Name) || strings.HasPrefix(label.Name, model.ReservedLabelPrefix) {
