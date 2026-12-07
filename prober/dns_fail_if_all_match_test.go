@@ -73,7 +73,18 @@ func TestDNSFailIfAllMatchRegexpProperty(t *testing.T) {
 						}
 						ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 						defer cancel()
-						got := ProbeDNS(ctx, addr.String(), config.Module{DNS: probe}, prometheus.NewRegistry(), promslog.NewNopLogger())
+						registry := prometheus.NewRegistry()
+						got := ProbeDNS(ctx, addr.String(), config.Module{DNS: probe}, registry, promslog.NewNopLogger())
+						mfs, err := registry.Gather()
+						if err != nil {
+							t.Fatal(err)
+						}
+						checkRegistryResults(map[string]float64{
+							"probe_dns_query_succeeded": 1,
+							"probe_dns_answer_rrs":      float64(len(rrs)),
+							"probe_dns_authority_rrs":   float64(len(rrs)),
+							"probe_dns_additional_rrs":  float64(len(rrs)),
+						}, mfs, t)
 						want := mask == 0 || mask & ^pattern.mask != 0
 						if got != want {
 							t.Errorf("ProbeDNS with RR subset %03b and regexp %q = %v, want %v", mask, pattern.regexp, got, want)
