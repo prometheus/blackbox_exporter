@@ -31,7 +31,7 @@ import (
 var PROTOCOLS = [...]string{"udp", "tcp"}
 
 // startDNSServer starts a DNS server with a given handler function on a random port.
-// Returns the Server object itself as well as the net.Addr corresponding to the server port.
+// Returns the Server object itself as well as a loopback address for the server port.
 func startDNSServer(protocol string, handler func(dns.ResponseWriter, *dns.Msg)) (*dns.Server, net.Addr) {
 	h := dns.NewServeMux()
 	h.HandleFunc(".", handler)
@@ -61,9 +61,13 @@ func startDNSServer(protocol string, handler func(dns.ResponseWriter, *dns.Msg))
 	go server.ActivateAndServe()
 
 	if protocol == "tcp" {
-		return server, server.Listener.Addr()
+		addr := *server.Listener.Addr().(*net.TCPAddr)
+		addr.IP = net.IPv4(127, 0, 0, 1)
+		return server, &addr
 	}
-	return server, server.PacketConn.LocalAddr()
+	addr := *server.PacketConn.LocalAddr().(*net.UDPAddr)
+	addr.IP = net.IPv4(127, 0, 0, 1)
+	return server, &addr
 }
 
 func recursiveDNSHandler(w dns.ResponseWriter, r *dns.Msg) {
@@ -351,7 +355,7 @@ func TestAuthoritativeDNSResponse(t *testing.T) {
 				ValidateAdditional: config.DNSRRValidator{
 					FailIfAllMatchRegexp: []string{".*127.0.0.*"},
 				},
-			}, false,
+			}, true,
 		},
 		{
 			config.DNSProbe{
@@ -462,6 +466,7 @@ func TestServfailDNSResponse(t *testing.T) {
 				"probe_dns_authority_rrs":   0,
 				"probe_dns_additional_rrs":  0,
 				"probe_dns_query_succeeded": 1,
+				"probe_failed_due_to_regex": 0,
 			}
 
 			// Handle case where ProbeDNS fails before executing the query because of an invalid query type
@@ -651,6 +656,7 @@ func TestDNSMetrics(t *testing.T) {
 		"probe_dns_authority_rrs":   nil,
 		"probe_dns_additional_rrs":  nil,
 		"probe_dns_query_succeeded": nil,
+		"probe_failed_due_to_regex": nil,
 	}
 
 	checkMetrics(expectedMetrics, mfs, t)
