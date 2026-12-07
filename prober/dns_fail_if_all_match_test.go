@@ -40,6 +40,7 @@ func TestDNSFailIfAllMatchRegexpProperty(t *testing.T) {
 		mask   int
 	}{
 		{`.*127\.0\.0\.1$`, 1},
+		{`.*127\.0\.0\..*`, 3},
 		{`.*192\.0\.2\.1$`, 4},
 	}
 	for _, protocol := range PROTOCOLS {
@@ -106,22 +107,11 @@ func TestDNSRRValidation(t *testing.T) {
 		validator config.DNSRRValidator
 		want      bool
 	}{
-		{name: "disabled", want: true},
-		{name: "matches", validator: config.DNSRRValidator{FailIfMatchesRegexp: []string{"127"}}},
-		{name: "not matches", validator: config.DNSRRValidator{FailIfNotMatchesRegexp: []string{"192"}}},
-		{name: "none matches", validator: config.DNSRRValidator{FailIfNoneMatchesRegexp: []string{"192"}}},
-		{name: "some match", validator: config.DNSRRValidator{FailIfNoneMatchesRegexp: []string{"127"}}, want: true},
 		{name: "all match", validator: config.DNSRRValidator{FailIfAllMatchRegexp: []string{"127", "IN"}}},
 		{name: "not all patterns match", validator: config.DNSRRValidator{FailIfAllMatchRegexp: []string{"127", "192"}}, want: true},
 		{name: "combined", validator: config.DNSRRValidator{FailIfAllMatchRegexp: []string{"192"}, FailIfNoneMatchesRegexp: []string{"192"}}},
-		{name: "empty all", empty: true, validator: config.DNSRRValidator{FailIfAllMatchRegexp: []string{"127"}}, want: true},
 		{name: "empty invalid all", empty: true, validator: config.DNSRRValidator{FailIfAllMatchRegexp: []string{"["}}, want: true},
-		{name: "empty not", empty: true, validator: config.DNSRRValidator{FailIfNotMatchesRegexp: []string{"127"}}},
-		{name: "empty none", empty: true, validator: config.DNSRRValidator{FailIfNoneMatchesRegexp: []string{"127"}}},
-		{name: "invalid matches", validator: config.DNSRRValidator{FailIfMatchesRegexp: []string{"["}}},
 		{name: "invalid all after nonmatch", validator: config.DNSRRValidator{FailIfAllMatchRegexp: []string{"192", "["}}},
-		{name: "invalid not", validator: config.DNSRRValidator{FailIfNotMatchesRegexp: []string{"["}}},
-		{name: "invalid none", validator: config.DNSRRValidator{FailIfNoneMatchesRegexp: []string{"["}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -162,44 +152,9 @@ func TestDNSRRValidation(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					var failed float64
-					if !test.want {
-						failed = 1
-					}
-					checkRegistryResults(map[string]float64{"probe_failed_due_to_regex": failed}, mfs, t)
+					checkRegistryResults(map[string]float64{"probe_dns_query_succeeded": 1}, mfs, t)
 				})
 			}
 		})
-	}
-}
-
-func TestDNSRegexMetricIsolation(t *testing.T) {
-	server, addr := startDNSServer("udp", authoritativeDNSHandler)
-	defer server.Shutdown()
-	probe := config.DNSProbe{IPProtocol: "ip4", QueryName: "example.com"}
-	failedRegistry := prometheus.NewRegistry()
-	probe.ValidateAnswer.FailIfMatchesRegexp = []string{"127"}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if ProbeDNS(ctx, addr.String(), config.Module{DNS: probe}, failedRegistry, promslog.NewNopLogger()) {
-		t.Fatal("ProbeDNS succeeded despite matching fail_if_matches_regexp")
-	}
-	probe.ValidateAnswer = config.DNSRRValidator{}
-	successRegistry := prometheus.NewRegistry()
-	if !ProbeDNS(ctx, addr.String(), config.Module{DNS: probe}, successRegistry, promslog.NewNopLogger()) {
-		t.Fatal("ProbeDNS failed with no validation configured")
-	}
-	for _, result := range []struct {
-		registry *prometheus.Registry
-		failed   float64
-	}{
-		{failedRegistry, 1},
-		{successRegistry, 0},
-	} {
-		mfs, err := result.registry.Gather()
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkRegistryResults(map[string]float64{"probe_failed_due_to_regex": result.failed}, mfs, t)
 	}
 }

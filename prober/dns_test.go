@@ -466,7 +466,6 @@ func TestServfailDNSResponse(t *testing.T) {
 				"probe_dns_authority_rrs":   0,
 				"probe_dns_additional_rrs":  0,
 				"probe_dns_query_succeeded": 1,
-				"probe_failed_due_to_regex": 0,
 			}
 
 			// Handle case where ProbeDNS fails before executing the query because of an invalid query type
@@ -656,7 +655,6 @@ func TestDNSMetrics(t *testing.T) {
 		"probe_dns_authority_rrs":   nil,
 		"probe_dns_additional_rrs":  nil,
 		"probe_dns_query_succeeded": nil,
-		"probe_failed_due_to_regex": nil,
 	}
 
 	checkMetrics(expectedMetrics, mfs, t)

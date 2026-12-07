@@ -29,15 +29,7 @@ import (
 )
 
 // validRRs checks a slice of RRs received from the server against a DNSRRValidator.
-func validRRs(rrs *[]dns.RR, v *config.DNSRRValidator, probeFailedDueToRegex prometheus.Gauge, logger *slog.Logger) (valid bool) {
-	defer func() {
-		if valid {
-			probeFailedDueToRegex.Set(0)
-		} else {
-			probeFailedDueToRegex.Set(1)
-		}
-	}()
-
+func validRRs(rrs *[]dns.RR, v *config.DNSRRValidator, logger *slog.Logger) bool {
 	anyMatch := false
 	allMatch := true
 	// Fail the probe if there are no RRs of a given type, but a regexp match is required
@@ -148,10 +140,6 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 		Name: "probe_dns_additional_rrs",
 		Help: "Returns number of entries in the additional resource record list",
 	})
-	probeFailedDueToRegex := prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "probe_failed_due_to_regex",
-		Help: "Indicates if probe failed due to regex",
-	})
 	probeDNSQuerySucceeded := prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "probe_dns_query_succeeded",
 		Help: "Displays whether or not the query was executed successfully",
@@ -166,7 +154,6 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 	registry.MustRegister(probeDNSAuthorityRRSGauge)
 	registry.MustRegister(probeDNSAdditionalRRSGauge)
 	registry.MustRegister(probeDNSQuerySucceeded)
-	registry.MustRegister(probeFailedDueToRegex)
 
 	qc := uint16(dns.ClassINET)
 	if module.DNS.QueryClass != "" {
@@ -310,17 +297,17 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 		return false
 	}
 	logger.Debug("Validating Answer RRs")
-	if !validRRs(&response.Answer, &module.DNS.ValidateAnswer, probeFailedDueToRegex, logger) {
+	if !validRRs(&response.Answer, &module.DNS.ValidateAnswer, logger) {
 		logger.Error("Answer RRs validation failed")
 		return false
 	}
 	logger.Debug("Validating Authority RRs")
-	if !validRRs(&response.Ns, &module.DNS.ValidateAuthority, probeFailedDueToRegex, logger) {
+	if !validRRs(&response.Ns, &module.DNS.ValidateAuthority, logger) {
 		logger.Error("Authority RRs validation failed")
 		return false
 	}
 	logger.Debug("Validating Additional RRs")
-	if !validRRs(&response.Extra, &module.DNS.ValidateAdditional, probeFailedDueToRegex, logger) {
+	if !validRRs(&response.Extra, &module.DNS.ValidateAdditional, logger) {
 		logger.Error("Additional RRs validation failed")
 		return false
 	}
