@@ -355,11 +355,12 @@ type Label struct {
 }
 
 type QueryResponse struct {
-	Expect      Regexp  `yaml:"expect,omitempty" json:"expect,omitzero"`
-	ExpectBytes string  `yaml:"expect_bytes,omitempty" json:"expect_bytes,omitempty"`
-	Labels      []Label `yaml:"labels,omitempty" json:"labels,omitempty"`
-	Send        string  `yaml:"send,omitempty" json:"send,omitempty"`
-	StartTLS    bool    `yaml:"starttls,omitempty" json:"starttls,omitempty"`
+	Expect               Regexp  `yaml:"expect,omitempty" json:"expect,omitzero"`
+	ExpectBytes          string  `yaml:"expect_bytes,omitempty" json:"expect_bytes,omitempty"`
+	ExpectWithoutNewline bool    `yaml:"expect_without_newline,omitempty" json:"expect_without_newline,omitempty"`
+	Labels               []Label `yaml:"labels,omitempty" json:"labels,omitempty"`
+	Send                 string  `yaml:"send,omitempty" json:"send,omitempty"`
+	StartTLS             bool    `yaml:"starttls,omitempty" json:"starttls,omitempty"`
 }
 
 type TCPProbe struct {
@@ -555,7 +556,7 @@ func (s *TCPProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	if s.CheckRevoked && !s.TLS && !usesStartTLS(s.QueryResponse) {
 		return errors.New("check_revoked cannot be used when tls is false and no query_response step uses starttls")
 	}
-	return nil
+	return validateQueryResponses(s.QueryResponse)
 }
 
 // usesStartTLS reports whether any query_response step upgrades the connection to TLS.
@@ -577,6 +578,18 @@ func (s *UnixProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	}
 	if s.CheckRevoked && !s.TLS && !usesStartTLS(s.QueryResponse) {
 		return errors.New("check_revoked cannot be used when tls is false and no query_response step uses starttls")
+	}
+	return validateQueryResponses(s.QueryResponse)
+}
+
+func validateQueryResponses(qrs []QueryResponse) error {
+	for _, qr := range qrs {
+		if !qr.ExpectWithoutNewline {
+			continue
+		}
+		if qr.Expect.Regexp == nil {
+			return errors.New("expect_without_newline requires expect")
+		}
 	}
 	return nil
 }
@@ -658,6 +671,11 @@ func (s *WebsocketProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	type plain WebsocketProbe
 	if err := unmarshal((*plain)(s)); err != nil {
 		return err
+	}
+	for _, qr := range s.QueryResponse {
+		if qr.ExpectWithoutNewline {
+			return errors.New("expect_without_newline is not supported for websocket probes")
+		}
 	}
 
 	return s.HTTPClientConfig.Validate()

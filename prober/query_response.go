@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 
@@ -44,6 +45,64 @@ func probeExpectInfo(registry *prometheus.Registry, qr *config.QueryResponse, by
 	)
 	registry.MustRegister(metric)
 	metric.WithLabelValues(values...).Set(1)
+}
+
+// readLineUntilRegexpMatch reads newline-delimited lines until one matches re.
+func readLineUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, logger *slog.Logger) ([]byte, []int, error) {
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})
+			if len(line) > bufio.MaxScanTokenSize {
+				return line, nil, fmt.Errorf("read line exceeds %d bytes", bufio.MaxScanTokenSize)
+			}
+			logger.Debug("Read line", "line", string(line))
+			if match := re.FindSubmatchIndex(line); match != nil {
+				return line, match, nil
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil, nil, nil
+			}
+			return nil, nil, err
+		}
+	}
+}
+
+// readUntilRegexpMatch reads from reader until re matches, without requiring a
+// trailing newline. It is intended for banner-style responses only.
+func readUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, _ *slog.Logger) ([]byte, []int, error) {
+	var buf []byte
+	chunk := make([]byte, 256)
+	for {
+		if len(buf) > 0 {
+			if match := re.FindSubmatchIndex(buf); match != nil {
+				return buf, match, nil
+			}
+		}
+		n, err := reader.Read(chunk)
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			if len(buf) > bufio.MaxScanTokenSize {
+				return buf, nil, fmt.Errorf("read exceeds %d bytes", bufio.MaxScanTokenSize)
+			}
+			if match := re.FindSubmatchIndex(buf); match != nil {
+				return buf, match, nil
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				if len(buf) > 0 {
+					if match := re.FindSubmatchIndex(buf); match != nil {
+						return buf, match, nil
+					}
+				}
+				return buf, nil, nil
+			}
+			return buf, nil, err
+		}
+	}
 }
 
 func probeQueryResponses(ctx context.Context, target string, conn net.Conn, module config.Module, proberName string, registry *prometheus.Registry, logger *slog.Logger) bool {
@@ -115,34 +174,35 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 		checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
 	}
 
-	scanner := bufio.NewScanner(conn)
+	reader := bufio.NewReader(conn)
 	for i, qr := range queryResponses {
 		logger.Debug("Processing query response entry", "entry_number", i)
 		send := qr.Send
 		if qr.Expect.Regexp != nil {
-			var match []int
-			// Read lines until one of them matches the configured regexp.
-			for scanner.Scan() {
-				logger.Debug("Read line", "line", scanner.Text())
-				match = qr.Expect.FindSubmatchIndex(scanner.Bytes())
-				if match != nil {
-					logger.Debug("Regexp matched", "regexp", qr.Expect.Regexp, "line", scanner.Text())
-					break
-				}
+			var (
+				line  []byte
+				match []int
+				err   error
+			)
+			if qr.ExpectWithoutNewline {
+				line, match, err = readUntilRegexpMatch(reader, qr.Expect, logger)
+			} else {
+				line, match, err = readLineUntilRegexpMatch(reader, qr.Expect, logger)
 			}
-			if scanner.Err() != nil {
-				logger.Error("Error reading from connection", "err", scanner.Err().Error())
+			if err != nil {
+				logger.Error("Error reading from connection", "err", err.Error())
 				return false
 			}
 			if match == nil {
 				probeFailedDueToRegex.Set(1)
-				logger.Error("Regexp did not match", "regexp", qr.Expect.Regexp, "line", scanner.Text())
+				logger.Error("Regexp did not match", "regexp", qr.Expect.Regexp, "line", string(line))
 				return false
 			}
+			logger.Debug("Regexp matched", "regexp", qr.Expect.Regexp, "line", string(line))
 			probeFailedDueToRegex.Set(0)
-			send = string(qr.Expect.Expand(nil, []byte(send), scanner.Bytes(), match))
+			send = string(qr.Expect.Expand(nil, []byte(send), line, match))
 			if qr.Labels != nil {
-				probeExpectInfo(registry, &qr, scanner.Bytes(), match)
+				probeExpectInfo(registry, &qr, line, match)
 			}
 		}
 		if qr.ExpectBytes != "" {
@@ -150,18 +210,12 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 
 			// Try to read same number of bytes as expected.
 			data := make([]byte, len(expectBytes))
-			n, err := conn.Read(data)
-			if err != nil {
+			if _, err := io.ReadFull(reader, data); err != nil {
 				logger.Error("Error reading from connection", "err", err)
 				return false
 			}
 
 			logger.Debug("Read bytes", "bytes", data)
-
-			if n < len(expectBytes) {
-				logger.Error("Read less data than expected", "expected", expectBytes, "bytes", data)
-				return false
-			}
 
 			if !bytes.Equal(expectBytes, data) {
 				probeFailedDueToBytes.Set(1)
@@ -201,7 +255,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 			}
 			logger.Debug("TLS Handshake (client) succeeded.")
 			conn = net.Conn(tlsConn)
-			scanner = bufio.NewScanner(conn)
+			reader = bufio.NewReader(conn)
 
 			// Get certificate expiry.
 			state := tlsConn.ConnectionState()

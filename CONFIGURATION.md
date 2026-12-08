@@ -240,6 +240,9 @@ regexp: <regex>,
 
 # The query sent in the TCP probe and the expected associated response.
 # "expect" matches a regular expression; it is mutually exclusive with "expect_bytes".
+# By default "expect" reads newline-delimited lines (as with SMTP or IRC).
+# "expect_without_newline" matches "expect" against incoming data without waiting
+# for a line terminator.
 # "expect_bytes" does exact byte-by-byte match; it is mutually exclusive with "expect".
 # "labels" can define labels which will be exported on metric "probe_expect_info";
 # label names must be unique within a step, non-empty UTF-8, and not start with "__".
@@ -248,6 +251,7 @@ regexp: <regex>,
 # "starttls" upgrades TCP connection to TLS.
 query_response:
   [ - [ [ expect: <string> ],
+        [ expect_without_newline: <boolean | default = false> ],
         [ expect_bytes: <string> ],
         [ labels:
           - [ name: <string>
@@ -280,6 +284,9 @@ tls_config:
 
 # The query sent in the unix socket probe and the expected associated response.
 # "expect" matches a regular expression;
+# By default "expect" reads newline-delimited lines.
+# "expect_without_newline" matches "expect" without waiting for a line terminator;
+# it requires "expect".
 # "expect_bytes" does exact byte-by-byte match, mutually exclusive with "expect".
 # "labels" can define labels which will be exported on metric "probe_expect_info";
 # label names must be unique within a step, non-empty UTF-8, and not start with "__".
@@ -288,6 +295,7 @@ tls_config:
 # "starttls" upgrades connection to TLS.
 query_response:
   [ - [ [ expect: <string> ],
+        [ expect_without_newline: <boolean | default = false> ],
         [ expect_bytes: <string> ],
         [ labels:
           - [ name: <string>
