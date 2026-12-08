@@ -20,8 +20,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,13 +115,16 @@ func TestDebugOutputSecretsHidden(t *testing.T) {
 
 func TestDebugOutputScrapeLoggerLevels(t *testing.T) {
 	tests := map[string]struct {
-		level         string
-		debugCheck    string
-		infoCheck     string
-		debugExpected bool
+		level               string
+		debug               bool
+		debugCheck          string
+		infoCheck           string
+		debugExpected       bool
+		bufferDebugExpected bool
 	}{
-		"info_level":  {level: "info", debugCheck: "level=DEBUG", infoCheck: "level=INFO", debugExpected: false},
-		"debug_level": {level: "debug", debugCheck: "level=DEBUG", infoCheck: "level=INFO", debugExpected: true},
+		"info_level":             {level: "info", debugCheck: "level=DEBUG", infoCheck: "level=INFO", debugExpected: false, bufferDebugExpected: false},
+		"info_level_debug_param": {level: "info", debug: true, debugCheck: "level=DEBUG", infoCheck: "level=INFO", debugExpected: false, bufferDebugExpected: true},
+		"debug_level":            {level: "debug", debugCheck: "level=DEBUG", infoCheck: "level=INFO", debugExpected: true, bufferDebugExpected: true},
 	}
 
 	for name, tc := range tests {
@@ -132,7 +137,7 @@ func TestDebugOutputScrapeLoggerLevels(t *testing.T) {
 				Writer: &buf,
 			}
 
-			sl := newScrapeLogger(c, "http_2xx", "prometheus.io")
+			sl := newScrapeLogger(c, "http_2xx", "prometheus.io", tc.debug)
 			slLogger := slog.New(sl)
 			slLogger.Info("info test")
 			slLogger.Debug("debug test")
@@ -152,6 +157,45 @@ func TestDebugOutputScrapeLoggerLevels(t *testing.T) {
 				if strings.Contains(out, tc.debugCheck) {
 					t.Errorf("Expected no debug level log, but a debug level entry was found. Logs: %s\n", out)
 				}
+			}
+
+			if got := strings.Contains(sl.buffer.String(), tc.debugCheck); got != tc.bufferDebugExpected {
+				t.Errorf("Debug level log in buffer = %v, want %v. Logs: %s\n", got, tc.bufferDebugExpected, sl.buffer.String())
+			}
+		})
+	}
+}
+
+func TestDebugParamKeepsFullTrail(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+
+	tests := map[string]struct {
+		query         string
+		debugExpected bool
+	}{
+		"scrape":     {query: "?target=" + ts.URL, debugExpected: false},
+		"debug=true": {query: "?debug=true&target=" + ts.URL, debugExpected: true},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			lvl := promslog.NewLevel()
+			lvl.Set("info")
+			var stderr bytes.Buffer
+			rh := &ResultHistory{MaxResults: 1}
+			req := httptest.NewRequest(http.MethodGet, "/probe"+tc.query, nil)
+			w := httptest.NewRecorder()
+			Handler(w, req, c, promslog.NewNopLogger(), rh, 0.5, nil, nil, &promslog.Config{Level: lvl, Writer: &stderr})
+
+			if strings.Contains(stderr.String(), "level=DEBUG") {
+				t.Errorf("Expected no debug level log on stderr. Logs: %s\n", stderr.String())
+			}
+			if got := strings.Contains(rh.List()[0].DebugOutput, "level=DEBUG"); got != tc.debugExpected {
+				t.Errorf("Debug level log in history = %v, want %v. Logs: %s\n", got, tc.debugExpected, rh.List()[0].DebugOutput)
+			}
+			if got := strings.Contains(w.Body.String(), "level=DEBUG"); got != tc.debugExpected {
+				t.Errorf("Debug level log in response = %v, want %v. Body: %s\n", got, tc.debugExpected, w.Body.String())
 			}
 		})
 	}
@@ -321,8 +365,15 @@ func TestURLDecoding(t *testing.T) {
 		},
 	}
 
-	// Create a test server that echoes back request details
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// Create a test server that records the request URI it receives.
+	var (
+		mu         sync.Mutex
+		requestURI string
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requestURI = r.RequestURI
+		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer ts.Close()
@@ -332,12 +383,14 @@ func TestURLDecoding(t *testing.T) {
 	tests := []struct {
 		name          string
 		targetParam   string
+		requestURI    string
 		shouldSucceed bool
 	}{
 		{
 			// Normal target without any encoding
 			name:          "normal_target",
 			targetParam:   ts.URL,
+			requestURI:    "/",
 			shouldSucceed: true,
 		},
 		{
@@ -346,6 +399,7 @@ func TestURLDecoding(t *testing.T) {
 			// e.g., http://127.0.0.1%253A8080 -> http://127.0.0.1:8080
 			name:          "double_encoded_colon_in_port",
 			targetParam:   fmt.Sprintf("http://%s%%253A%s", tsHost, tsPort),
+			requestURI:    "/",
 			shouldSucceed: true,
 		},
 		{
@@ -353,6 +407,7 @@ func TestURLDecoding(t *testing.T) {
 			// e.g., http://example.com/api/v1%3Alatest -> http://example.com/api/v1:latest
 			name:          "encoded_colon_in_path",
 			targetParam:   fmt.Sprintf("http://%s:%s/api/v1%%3Alatest", tsHost, tsPort),
+			requestURI:    "/api/v1:latest",
 			shouldSucceed: true,
 		},
 		{
@@ -360,12 +415,53 @@ func TestURLDecoding(t *testing.T) {
 			// http%3A%2F%2Fhost%3Aport%2Fpath -> http://host:port/path
 			name:          "fully_encoded_url",
 			targetParam:   fmt.Sprintf("http%%3A%%2F%%2F%s%%3A%s%%2Fpath", tsHost, tsPort),
+			requestURI:    "/path",
+			shouldSucceed: true,
+		},
+		{
+			// Escapes that are part of the target URL must reach the server
+			// unchanged, so %2F in a path segment must stay encoded.
+			name:          "encoded_slash_in_path",
+			targetParam:   url.QueryEscape(ts.URL + "/api/v4/projects/group%2Fproject"),
+			requestURI:    "/api/v4/projects/group%2Fproject",
+			shouldSucceed: true,
+		},
+		{
+			// A literal + in the query must not become a space.
+			name:          "plus_in_query",
+			targetParam:   url.QueryEscape(ts.URL + "/health?token=ab+cd"),
+			requestURI:    "/health?token=ab+cd",
+			shouldSucceed: true,
+		},
+		{
+			// An encoded percent sign must not be decoded into an invalid escape.
+			name:          "encoded_percent_in_path",
+			targetParam:   url.QueryEscape(ts.URL + "/download/100%25"),
+			requestURI:    "/download/100%25",
+			shouldSucceed: true,
+		},
+		{
+			// A double-encoded host:port parses with an empty host
+			name:          "double_encoded_host_port",
+			targetParam:   fmt.Sprintf("%s%%253A%s", tsHost, tsPort),
+			requestURI:    "/",
+			shouldSucceed: true,
+		},
+		{
+			// A fully double-encoded URL parses with an empty host too.
+			name:          "double_encoded_url",
+			targetParam:   url.QueryEscape(url.QueryEscape(ts.URL + "/?q=a%2Bb")),
+			requestURI:    "/?q=a%2Bb",
 			shouldSucceed: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			requestURI = ""
+			mu.Unlock()
+
 			requrl := fmt.Sprintf("?debug=true&target=%s&module=http_2xx", tc.targetParam)
 			req, err := http.NewRequest("GET", requrl, nil)
 			if err != nil {
@@ -385,6 +481,12 @@ func TestURLDecoding(t *testing.T) {
 				}
 				if !strings.Contains(rr.Body.String(), "probe_success 1") {
 					t.Errorf("probe should have succeeded but failed, response body: %v", rr.Body.String())
+				}
+				mu.Lock()
+				got := requestURI
+				mu.Unlock()
+				if got != tc.requestURI {
+					t.Errorf("server received request URI %q, want %q", got, tc.requestURI)
 				}
 			} else {
 				if strings.Contains(rr.Body.String(), "probe_success 1") {

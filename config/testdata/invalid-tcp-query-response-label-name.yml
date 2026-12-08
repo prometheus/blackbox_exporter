@@ -1,0 +1,9 @@
+modules:
+  tcp_test:
+    prober: tcp
+    tcp:
+      query_response:
+        - expect: "(.*)"
+          labels:
+            - name: __reserved__
+              value: "${1}"

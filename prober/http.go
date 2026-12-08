@@ -343,6 +343,11 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 			[]string{"cipher"},
 		)
 
+		probeTLSKeyExchange = prometheus.NewGaugeVec(
+			probeTLSKeyExchangeGaugeOpts,
+			[]string{"key_exchange"},
+		)
+
 		probeHTTPVersionGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "probe_http_version",
 			Help: "Returns the version of HTTP of the probe response",
@@ -523,6 +528,7 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 	}
 
 	// If a body file is configured, add its content to the request.
+	bodyFileSize := int64(-1)
 	if httpConfig.BodyFile != "" {
 		bodyFile, err := os.Open(httpConfig.BodyFile)
 		if err != nil {
@@ -531,12 +537,24 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		}
 		defer bodyFile.Close()
 		body = bodyFile
+		if info, err := bodyFile.Stat(); err == nil && info.Mode().IsRegular() {
+			bodyFileSize = info.Size()
+		}
 	}
 
 	request, err := http.NewRequest(httpConfig.Method, targetURL.String(), body)
 	if err != nil {
 		logger.Error("Error creating request", "err", err)
 		return
+	}
+	// NewRequest only knows the length of in-memory bodies, so a body file
+	// would be sent with "Transfer-Encoding: chunked", which some servers
+	// reject with 411 Length Required. Send its size instead.
+	if bodyFileSize == 0 {
+		request.Body = http.NoBody
+		request.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+	} else if bodyFileSize > 0 {
+		request.ContentLength = bodyFileSize
 	}
 	request.Host = origHost
 
@@ -753,10 +771,11 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 	if resp.TLS != nil {
 		isSSLGauge.Set(float64(1))
-		registry.MustRegister(probeSSLEarliestCertExpiryGauge, probeTLSVersion, probeTLSCipher, probeSSLLastChainExpiryTimestampSeconds, probeSSLLastInformation)
+		registry.MustRegister(probeSSLEarliestCertExpiryGauge, probeTLSVersion, probeTLSCipher, probeTLSKeyExchange, probeSSLLastChainExpiryTimestampSeconds, probeSSLLastInformation)
 		probeSSLEarliestCertExpiryGauge.Set(float64(getEarliestCertExpiry(resp.TLS).Unix()))
 		probeTLSVersion.WithLabelValues(getTLSVersion(resp.TLS)).Set(1)
 		probeTLSCipher.WithLabelValues(getTLSCipher(resp.TLS)).Set(1)
+		probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(resp.TLS)).Set(1)
 		probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(resp.TLS).Unix()))
 		probeSSLLastInformation.WithLabelValues(getFingerprint(resp.TLS), getSubject(resp.TLS), getIssuer(resp.TLS), getDNSNames(resp.TLS), getSerialNumber(resp.TLS)).Set(1)
 		checkCRL(ctx, resp.TLS, module.HTTP.CheckRevoked, &module.HTTP.HTTPClientConfig.ProxyConfig, registry, logger)
