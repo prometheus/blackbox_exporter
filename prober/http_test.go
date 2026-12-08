@@ -2313,3 +2313,34 @@ func setupHTTP3Server(t *testing.T) (*http3.Server, string) {
 	}
 	return server, serverURL
 }
+
+func TestHTTPProbeNoSchemeStaysPlainHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	// Without HTTP/3 a target with no scheme must still be probed over plain http.
+	target := strings.TrimPrefix(ts.URL, "http://")
+
+	registry := prometheus.NewRegistry()
+	testCTX, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	result := ProbeHTTP(testCTX, target, config.Module{
+		Timeout: 3 * time.Second,
+		HTTP:    config.HTTPProbe{IPProtocolFallback: true},
+	}, registry, promslog.NewNopLogger())
+	if !result {
+		t.Fatalf("probe of a target without a scheme failed unexpectedly")
+	}
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRegistryResults(map[string]float64{
+		"probe_http_status_code": 200,
+		"probe_http_ssl":         0,
+	}, mfs, t)
+}

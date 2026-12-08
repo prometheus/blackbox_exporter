@@ -384,11 +384,11 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		registry.MustRegister(probeFailedDueToCEL)
 	}
 
-	targetLower := strings.ToLower(target)
-	if !strings.HasPrefix(targetLower, "http://") && !strings.HasPrefix(targetLower, "https://") {
+	if lower := strings.ToLower(target); !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 		target = "http://" + target
-		targetLower = "http://" + targetLower
 	}
+	// Computed after the scheme default above so the checks below see the final target.
+	targetLower := strings.ToLower(target)
 
 	// For HTTP/3, ensure HTTPS is used
 	if httpConfig.UseHTTP3 && strings.HasPrefix(targetLower, "http://") {
