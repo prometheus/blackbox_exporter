@@ -184,6 +184,13 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 		}
 	}
 
+	if module.Dialer != nil {
+		dialer := probeDialer(module)
+		opts = append(opts, grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp", addr)
+		}))
+	}
+
 	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		logger.Error("did not connect", "err", err)

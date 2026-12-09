@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"net/textproto"
 	"os"
 	"regexp"
@@ -304,6 +305,15 @@ type Module struct {
 	GRPC      GRPCProbe      `yaml:"grpc,omitempty" json:"grpc,omitzero"`
 	Unix      UnixProbe      `yaml:"unix,omitempty" json:"unix,omitzero"`
 	Websocket WebsocketProbe `yaml:"websocket,omitempty" json:"websocket,omitzero"`
+
+	// Dialer, when set, opens every connection the probe makes, including
+	// redirects and proxy and OAuth2 token requests, so its Control or
+	// ControlContext function sees each resolved destination.
+	//
+	// Probes do not modify Dialer, they use a copy.
+	//
+	// Note that HTTP/3 and ICMP probers do not dial.
+	Dialer *net.Dialer `yaml:"-" json:"-"`
 }
 
 type HTTPProbe struct {

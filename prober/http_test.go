@@ -30,10 +30,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +43,7 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
+	"github.com/miekg/dns"
 	"github.com/prometheus/client_golang/prometheus"
 	pconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/promslog"
@@ -2283,4 +2286,90 @@ func setupHTTP3Server(t *testing.T) (*http3.Server, string) {
 		// Server started
 	}
 	return server, serverURL
+}
+
+func TestHTTPDialer(t *testing.T) {
+	newModule := func() config.Module {
+		return config.Module{Timeout: 2 * time.Second, HTTP: config.HTTPProbe{
+			IPProtocol:       "ip4",
+			HTTPClientConfig: pconfig.HTTPClientConfig{FollowRedirects: true},
+		}}
+	}
+	server := func(t *testing.T, h http.Handler) string {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	empty := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+
+	// The dialer's Resolver answers every A query with 127.0.0.1, so a
+	// redirect to any hostname reaches the refused server.
+	dnsServer, dnsAddr := startDNSServer("udp", func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		if q := r.Question[0]; q.Qtype == dns.TypeA {
+			m.Answer = append(m.Answer, &dns.A{Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.IPv4(127, 0, 0, 1)})
+		}
+		w.WriteMsg(m)
+	})
+	defer dnsServer.Shutdown()
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "udp", "127.0.0.1:"+portOf(dnsAddr))
+	}}
+
+	probe := func(t *testing.T, target string, module config.Module, refused *countingListener) {
+		t.Helper()
+		r := refusing(refused.Addr())
+		module.Dialer = r.dialer()
+		module.Dialer.Resolver = resolver
+		ok := ProbeHTTP(probeContext(t), target, module, prometheus.NewRegistry(), promslog.NewNopLogger())
+		assertRefused(t, r, ok, refused.accepted.Load())
+	}
+
+	t.Run("direct", func(t *testing.T) {
+		refused, refusedURL := countingHTTPServer(t)
+		probe(t, refusedURL, newModule(), refused)
+	})
+
+	t.Run("redirect", func(t *testing.T) {
+		refused, refusedURL := countingHTTPServer(t)
+		probe(t, server(t, http.RedirectHandler(refusedURL, http.StatusFound)), newModule(), refused)
+	})
+
+	t.Run("redirect to hostname", func(t *testing.T) {
+		refused, _ := countingHTTPServer(t)
+		location := "http://refused.test:" + portOf(refused.Addr()) + "/"
+		probe(t, server(t, http.RedirectHandler(location, http.StatusFound)), newModule(), refused)
+	})
+
+	t.Run("proxy", func(t *testing.T) {
+		refused, refusedURL := countingHTTPServer(t)
+		proxyURL, _ := url.Parse(refusedURL)
+		module := newModule()
+		module.HTTP.HTTPClientConfig.ProxyURL = pconfig.URL{URL: proxyURL}
+		probe(t, server(t, empty), module, refused)
+	})
+
+	t.Run("OAuth2 token request", func(t *testing.T) {
+		refused, refusedURL := countingHTTPServer(t)
+		module := newModule()
+		module.HTTP.HTTPClientConfig.OAuth2 = &pconfig.OAuth2{ClientID: "id", ClientSecret: "test", TokenURL: refusedURL + "/token"}
+		probe(t, server(t, empty), module, refused)
+	})
+
+	t.Run("allowed destination", func(t *testing.T) {
+		target := server(t, empty)
+		r := &dialRecorder{}
+		module := newModule()
+		module.Dialer = r.dialer()
+		if !ProbeHTTP(probeContext(t), target, module, prometheus.NewRegistry(), promslog.NewNopLogger()) {
+			t.Fatal("probe failed")
+		}
+		u, _ := url.Parse(target)
+		want := destination{"tcp4", netip.MustParseAddrPort(u.Host)}
+		if got := r.destinations(); !slices.Equal(got, []destination{want}) {
+			t.Errorf("control function saw %v, want [%v]", got, want)
+		}
+	})
 }
