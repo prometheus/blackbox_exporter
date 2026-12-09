@@ -390,7 +390,8 @@ func TestWebsocketQueryResponseRespectsContext(t *testing.T) {
 						accepted <- conn
 						if operation == "close" {
 							raw := conn.NetConn().(*tls.Conn).NetConn().(*net.TCPConn)
-							if err := raw.SetReadBuffer(1024); err != nil {
+							// Keep teardown blocked without making the later drain use a tiny TCP window.
+							if err := raw.SetReadBuffer(16 << 10); err != nil {
 								ready <- err
 								return
 							}
