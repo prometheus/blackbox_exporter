@@ -390,8 +390,8 @@ func TestWebsocketQueryResponseRespectsContext(t *testing.T) {
 						accepted <- conn
 						if operation == "close" {
 							raw := conn.NetConn().(*tls.Conn).NetConn().(*net.TCPConn)
-							// Keep teardown blocked without making the later drain use a tiny TCP window.
-							if err := raw.SetReadBuffer(16 << 10); err != nil {
+							// Keep the queued message from draining before close_notify.
+							if err := raw.SetReadBuffer(1024); err != nil {
 								ready <- err
 								return
 							}
@@ -515,6 +515,11 @@ func TestWebsocketQueryResponseRespectsContext(t *testing.T) {
 						var tcp *net.TCPConn
 						ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 							tcp = info.Conn.(*net.TCPConn)
+							// Discard queued output on TCP close so the tiny peer window
+							// does not delay observing cancellation after the probe returns.
+							if err := tcp.SetLinger(0); err != nil {
+								t.Error(err)
+							}
 							if err := tcp.SetWriteBuffer(1 << 20); err != nil {
 								t.Error(err)
 							}
