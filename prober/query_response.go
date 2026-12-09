@@ -112,7 +112,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 		probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(&state)).Set(1)
 		probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(&state).Unix()))
 		probeSSLLastInformation.WithLabelValues(getFingerprint(&state), getSubject(&state), getIssuer(&state), getDNSNames(&state), getSerialNumber(&state)).Set(1)
-		checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
+		checkCRL(ctx, &state, checkRevoked, nil, module.Dialer, registry, logger)
 	}
 
 	scanner := bufio.NewScanner(conn)
@@ -212,7 +212,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 			probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(&state)).Set(1)
 			probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(&state).Unix()))
 			probeSSLLastInformation.WithLabelValues(getFingerprint(&state), getSubject(&state), getIssuer(&state), getDNSNames(&state), getSerialNumber(&state)).Set(1)
-			checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
+			checkCRL(ctx, &state, checkRevoked, nil, module.Dialer, registry, logger)
 		}
 	}
 	return true

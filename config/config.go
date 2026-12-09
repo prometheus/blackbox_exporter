@@ -307,8 +307,8 @@ type Module struct {
 	Websocket WebsocketProbe `yaml:"websocket,omitempty" json:"websocket,omitzero"`
 
 	// Dialer, when set, opens every connection the probe makes, including
-	// redirects and proxy and OAuth2 token requests, so its Control or
-	// ControlContext function sees each resolved destination.
+	// redirects, proxy and OAuth2 token requests, and CRL fetches, so its
+	// Control or ControlContext function sees each resolved destination.
 	//
 	// Probes do not modify Dialer, they use a copy.
 	//

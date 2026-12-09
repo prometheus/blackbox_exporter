@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -34,24 +35,30 @@ import (
 // checkCRL runs CRL checks if enabled in the module config and registers the metrics.
 // CRLs are fetched through the probe's proxy configuration, and the fetch is
 // bounded by the probe context deadline rather than a dedicated timeout.
-func checkCRL(ctx context.Context, state *tls.ConnectionState, enabled bool, proxy *pconfig.ProxyConfig, registry *prometheus.Registry, logger *slog.Logger) {
+func checkCRL(ctx context.Context, state *tls.ConnectionState, enabled bool, proxy *pconfig.ProxyConfig, dialer *net.Dialer, registry *prometheus.Registry, logger *slog.Logger) {
 	if !enabled {
 		return
 	}
-	crlResult := checkChainCRL(ctx, state, proxy, logger)
+	crlResult := checkChainCRL(ctx, state, proxy, dialer, logger)
 	registerCRLMetrics(registry, crlResult)
 }
 
 // crlHTTPClient returns the client used to fetch CRLs. A non-nil proxy makes the
-// fetch follow the same proxy settings as the probe itself; probes without proxy
-// support pass nil, which leaves Go's default transport in place.
-func crlHTTPClient(proxy *pconfig.ProxyConfig) *http.Client {
-	if proxy == nil {
+// fetch follow the same proxy settings as the probe itself, and a non-nil
+// dialer makes it connect the same way; with neither, Go's default transport
+// is used.
+func crlHTTPClient(proxy *pconfig.ProxyConfig, dialer *net.Dialer) *http.Client {
+	if proxy == nil && dialer == nil {
 		return &http.Client{}
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = proxy.Proxy()
-	transport.ProxyConnectHeader = proxy.GetProxyConnectHeader()
+	if proxy != nil {
+		transport.Proxy = proxy.Proxy()
+		transport.ProxyConnectHeader = proxy.GetProxyConnectHeader()
+	}
+	if dialer != nil {
+		transport.DialContext = dialer.DialContext
+	}
 	return &http.Client{Transport: transport}
 }
 
@@ -73,7 +80,7 @@ type crlCertResult struct {
 }
 
 // checkChainCRL performs CRL checking for all certificates in the TLS connection state.
-func checkChainCRL(ctx context.Context, state *tls.ConnectionState, proxy *pconfig.ProxyConfig, logger *slog.Logger) []crlCertResult {
+func checkChainCRL(ctx context.Context, state *tls.ConnectionState, proxy *pconfig.ProxyConfig, dialer *net.Dialer, logger *slog.Logger) []crlCertResult {
 	// Use the best verified chain if available, otherwise fall back to PeerCertificates.
 	var chain []*x509.Certificate
 	if len(state.VerifiedChains) > 0 {
@@ -87,7 +94,7 @@ func checkChainCRL(ctx context.Context, state *tls.ConnectionState, proxy *pconf
 	}
 
 	var results []crlCertResult
-	client := crlHTTPClient(proxy)
+	client := crlHTTPClient(proxy, dialer)
 
 	// Check CRL for each certificate in the chain.
 	for i, cert := range chain {
