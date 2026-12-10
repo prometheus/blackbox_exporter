@@ -15,7 +15,9 @@ package prober
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,6 +28,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	pconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/promslog"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/health/grpc_health_v1"
+
+	"github.com/prometheus/blackbox_exporter/config"
 )
 
 const (
@@ -383,4 +391,109 @@ func TestCheckChainCRLUsesProxy(t *testing.T) {
 	if direct[0].Available {
 		t.Error("Expected the unresolvable distribution point to fail without a proxy")
 	}
+}
+
+// A CRL distribution point comes from the target's certificate, so the target
+// chooses where the probe connects next. Every prober that checks revocation
+// must fetch it through prober.Dialer. The probe itself may succeed, as only
+// the CRL fetch is refused.
+func TestCRLFetchDialer(t *testing.T) {
+	// setup returns a server certificate whose CRL distribution point is a
+	// server that the dialer refuses.
+	setup := func(t *testing.T) (tls.Certificate, config.Module, *dialRecorder, *countingListener) {
+		crlServer, crlURL := countingHTTPServer(t)
+		ca, caKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test CA", Serial: 1, IsCA: true}, nil, nil)
+		leaf, leafKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test Leaf", Serial: 2, CRLURL: crlURL}, ca, caKey)
+		r := refusing(crlServer.Addr())
+		useDialer(t, r.dialer())
+		return serverTLSCert(leafKey, leaf, ca), config.Module{Timeout: 2 * time.Second}, r, crlServer
+	}
+	// tlsServer sends greeting on the first connection and then completes a
+	// TLS handshake with cert.
+	tlsServer := func(t *testing.T, cert tls.Certificate, greeting string) string {
+		l := listenCounting(t)
+		go func() {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			fmt.Fprint(conn, greeting)
+			tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}}).Handshake()
+		}()
+		return l.Addr().String()
+	}
+	insecure := pconfig.TLSConfig{InsecureSkipVerify: true}
+
+	t.Run("HTTP", func(t *testing.T) {
+		cert, module, r, crlServer := setup(t)
+		ts := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+		ts.StartTLS()
+		defer ts.Close()
+		module.HTTP = config.HTTPProbe{IPProtocol: "ip4", CheckRevoked: true, HTTPClientConfig: pconfig.HTTPClientConfig{TLSConfig: insecure}}
+		ProbeHTTP(probeContext(t), ts.URL, module, prometheus.NewRegistry(), promslog.NewNopLogger())
+		assertRefused(t, r, false, crlServer.accepted.Load())
+	})
+
+	t.Run("gRPC", func(t *testing.T) {
+		cert, module, r, crlServer := setup(t)
+		l := listenCounting(t)
+		s := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{cert}})))
+		grpc_health_v1.RegisterHealthServer(s, health.NewServer())
+		go s.Serve(l)
+		defer s.Stop()
+		module.GRPC = config.GRPCProbe{PreferredIPProtocol: "ip4", TLS: true, TLSConfig: insecure, CheckRevoked: true}
+		ProbeGRPC(probeContext(t), l.Addr().String(), module, prometheus.NewRegistry(), promslog.NewNopLogger())
+		assertRefused(t, r, false, crlServer.accepted.Load())
+	})
+
+	t.Run("TCP with TLS", func(t *testing.T) {
+		cert, module, r, crlServer := setup(t)
+		module.TCP = config.TCPProbe{IPProtocol: "ip4", TLS: true, TLSConfig: insecure, CheckRevoked: true}
+		ProbeTCP(probeContext(t), tlsServer(t, cert, ""), module, prometheus.NewRegistry(), promslog.NewNopLogger())
+		assertRefused(t, r, false, crlServer.accepted.Load())
+	})
+
+	t.Run("TCP with STARTTLS", func(t *testing.T) {
+		cert, module, r, crlServer := setup(t)
+		module.TCP = config.TCPProbe{
+			IPProtocol: "ip4",
+			QueryResponse: []config.QueryResponse{
+				{Expect: config.MustNewRegexp("^220")},
+				{StartTLS: true},
+			},
+			TLSConfig:    insecure,
+			CheckRevoked: true,
+		}
+		ProbeTCP(probeContext(t), tlsServer(t, cert, "220 ready\n"), module, prometheus.NewRegistry(), promslog.NewNopLogger())
+		assertRefused(t, r, false, crlServer.accepted.Load())
+	})
+
+	t.Run("allowed", func(t *testing.T) {
+		ca, caKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test CA", Serial: 1, IsCA: true}, nil, nil)
+		thisUpdate, nextUpdate := validCRLWindow()
+		crlServer := newCRLServer(t, createCRL(t, ca, caKey, thisUpdate, nextUpdate))
+		leaf, leafKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test Leaf", Serial: 2, CRLURL: crlServer.URL}, ca, caKey)
+		ts := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		ts.TLS = &tls.Config{Certificates: []tls.Certificate{serverTLSCert(leafKey, leaf, ca)}}
+		ts.StartTLS()
+		defer ts.Close()
+
+		useDialer(t, (&dialRecorder{}).dialer())
+		module := config.Module{Timeout: 2 * time.Second, HTTP: config.HTTPProbe{
+			IPProtocol:       "ip4",
+			CheckRevoked:     true,
+			HTTPClientConfig: pconfig.HTTPClientConfig{TLSConfig: insecure},
+		}}
+		registry := prometheus.NewRegistry()
+		ProbeHTTP(probeContext(t), ts.URL, module, registry, promslog.NewNopLogger())
+		mfs, err := registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := getMetricWithLabels(mfs, "probe_ssl_crl_available", map[string]string{"subject": testLeafSubject}); !ok || v != 1 {
+			t.Errorf("probe_ssl_crl_available = %v (present %v), want 1", v, ok)
+		}
+	})
 }
