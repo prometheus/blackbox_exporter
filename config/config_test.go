@@ -31,6 +31,17 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestGRPCModuleDefaultsWithoutBlock(t *testing.T) {
+	cfg := Config{}
+	err := yaml.Unmarshal([]byte("modules:\n  grpc:\n    prober: grpc\n"), &cfg)
+	if err != nil {
+		t.Fatalf("Error loading config: %v", err)
+	}
+	if !cfg.Modules["grpc"].GRPC.IPProtocolFallback {
+		t.Fatal("grpc ip_protocol_fallback default is false, want true")
+	}
+}
+
 func TestQueryResponseLabels(t *testing.T) {
 	tests := []struct {
 		name   string
