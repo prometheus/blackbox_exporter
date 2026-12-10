@@ -122,6 +122,18 @@ modules:
         tls_config:
           cert_file: "/etc/blackbox_exporter/client.crt"
           key_file: "/etc/blackbox_exporter/client.key"
+  http_s3_sigv4:
+    prober: http
+    timeout: 5s
+    http:
+      method: HEAD
+      valid_status_codes: [200]
+      # service_name defaults to "aps"; set "s3" for S3 bucket probes.
+      sigv4:
+        region: us-east-1
+        service_name: s3
+        access_key: "AKIAEXAMPLE"
+        secret_key: "secret"
   http_custom_ca_example:
     prober: http
     http:

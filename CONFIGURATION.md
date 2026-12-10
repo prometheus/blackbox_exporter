@@ -197,6 +197,14 @@ then a single address is selected to test, using the following logic:
   oauth2:
       [ <oauth2> ]
 
+  # AWS Signature Version 4 request signing. Mutually exclusive with
+  # basic_auth, authorization, bearer_token, bearer_token_file and oauth2.
+  # Uses github.com/prometheus/sigv4. Empty credential fields fall back to
+  # the AWS default credential chain. Default service_name is "aps"; set
+  # service_name: s3 (or another service) when probing AWS APIs such as S3.
+  sigv4:
+    [ <sigv4> ]
+
   # Whether to enable HTTP2.
   [ enable_http2: <bool> | default: true ]
 
@@ -636,4 +644,33 @@ endpoint_params:
 # certificate for IdPs that authenticate the client with mutual TLS.
 tls_config:
   [ <tls_config> ]
+```
+
+#### `<sigv4>`
+
+AWS Signature Version 4 request signing for HTTP probes. Credentials may be
+set explicitly or taken from the AWS default credential chain when omitted.
+
+```yml
+# AWS region. Required unless present in the default credential chain.
+[ region: <string> ]
+
+# Static credentials. Both must be set together, or both omitted.
+[ access_key: <string> ]
+[ secret_key: <secret> ]
+
+# Named profile from the shared AWS config/credentials files.
+[ profile: <string> ]
+
+# Optional STS AssumeRole settings.
+[ role_arn: <string> ]
+[ external_id: <string> ]
+[ session_name: <string> ]
+tags:
+  [ <string>: <string> ... ]
+[ use_fips_sts_endpoint: <boolean> | default = false ]
+
+# AWS service name used in the signature. Defaults to "aps".
+# Use "s3" when probing S3 (or another service name as required).
+[ service_name: <string> | default = "aps" ]
 ```
