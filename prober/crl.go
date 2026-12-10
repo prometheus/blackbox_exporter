@@ -43,15 +43,21 @@ func checkCRL(ctx context.Context, state *tls.ConnectionState, enabled bool, pro
 }
 
 // crlHTTPClient returns the client used to fetch CRLs. A non-nil proxy makes the
-// fetch follow the same proxy settings as the probe itself; probes without proxy
-// support pass nil, which leaves Go's default transport in place.
+// fetch follow the same proxy settings as the probe itself, and Dialer makes
+// it connect the same way; with neither, Go's default transport is used.
 func crlHTTPClient(proxy *pconfig.ProxyConfig) *http.Client {
-	if proxy == nil {
+	dialer := customDialer()
+	if proxy == nil && dialer == nil {
 		return &http.Client{}
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = proxy.Proxy()
-	transport.ProxyConnectHeader = proxy.GetProxyConnectHeader()
+	if proxy != nil {
+		transport.Proxy = proxy.Proxy()
+		transport.ProxyConnectHeader = proxy.GetProxyConnectHeader()
+	}
+	if dialer != nil {
+		transport.DialContext = dialer.DialContext
+	}
 	return &http.Client{Transport: transport}
 }
 

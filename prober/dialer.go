@@ -18,8 +18,8 @@ import "net"
 // Dialer, when set, is called for each probe to get the dialer it opens its
 // connections with, for programs that use the prober package as a library.
 // Every connection a probe makes goes through that dialer, including
-// redirects and proxy and OAuth2 token requests, so its Control or
-// ControlContext function sees each resolved destination. HTTP/3 and ICMP
+// redirects, proxy and OAuth2 token requests, and CRL fetches, so its Control
+// or ControlContext function sees each resolved destination. HTTP/3 and ICMP
 // probes do not dial.
 //
 // Set Dialer before probes start. It may be called concurrently and must
