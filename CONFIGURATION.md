@@ -629,6 +629,8 @@ scopes:
 token_url: <string>
 
 # Optional parameters to append to the token URL.
+# Values for password, client_secret, refresh_token and client_assertion
+# are shown as <secret> on /config and in probe logs.
 endpoint_params:
   [ <string>: <string> ... ]
 
