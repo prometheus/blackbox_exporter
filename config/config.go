@@ -49,6 +49,7 @@ var (
 		TCP:       DefaultTCPProbe,
 		ICMP:      DefaultICMPProbe,
 		DNS:       DefaultDNSProbe,
+		GRPC:      DefaultGRPCProbe,
 		Unix:      DefaultUnixProbe,
 		Websocket: DefaultWebsocketProbe,
 	}
