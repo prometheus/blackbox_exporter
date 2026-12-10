@@ -65,6 +65,8 @@ modules:
       query_name: example.com
       preferred_ip_protocol: ip4
       ip_protocol_fallback: false
+      hash_answer_rrs: true
+      hash_authority_rrs: true
       validate_answer_rrs:
         fail_if_matches_regexp: [test]
   http_header_match_origin:
