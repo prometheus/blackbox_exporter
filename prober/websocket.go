@@ -92,7 +92,8 @@ func ProbeWebsocket(ctx context.Context, target string, module config.Module, re
 				return nil, err
 			}
 			start := time.Now()
-			conn, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			dialer := probeDialer(module)
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 			if err == nil {
 				connectDuration = time.Since(start).Seconds()
 				durationGaugeVec.WithLabelValues("connect").Add(connectDuration)

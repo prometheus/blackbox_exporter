@@ -459,7 +459,12 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 	} else {
 		// For standard HTTP/HTTPS, create client from config
-		client, err = pconfig.NewClientFromConfig(httpClientConfig, "http_probe", pconfig.WithKeepAlivesDisabled())
+		httpClientOpts := []pconfig.HTTPClientOption{pconfig.WithKeepAlivesDisabled()}
+		if module.Dialer != nil {
+			dialer := probeDialer(module)
+			httpClientOpts = append(httpClientOpts, pconfig.WithDialContextFunc(dialer.DialContext))
+		}
+		client, err = pconfig.NewClientFromConfig(httpClientConfig, "http_probe", httpClientOpts...)
 		if err != nil {
 			logger.Error("Error generating HTTP client", "err", err)
 			return false
@@ -470,7 +475,7 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		serverNamelessConfig := httpClientConfig
 		serverNamelessConfig.TLSConfig.ServerName = ""
 
-		noServerName, err = pconfig.NewRoundTripperFromConfig(serverNamelessConfig, "http_probe", pconfig.WithKeepAlivesDisabled())
+		noServerName, err = pconfig.NewRoundTripperFromConfig(serverNamelessConfig, "http_probe", httpClientOpts...)
 		if err != nil {
 			logger.Error("Error generating HTTP client without ServerName", "err", err)
 			return false
@@ -777,7 +782,7 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(resp.TLS)).Set(1)
 		probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(resp.TLS).Unix()))
 		probeSSLLastInformation.WithLabelValues(getFingerprint(resp.TLS), getSubject(resp.TLS), getIssuer(resp.TLS), getDNSNames(resp.TLS), getSerialNumber(resp.TLS)).Set(1)
-		checkCRL(ctx, resp.TLS, module.HTTP.CheckRevoked, &module.HTTP.HTTPClientConfig.ProxyConfig, registry, logger)
+		checkCRL(ctx, resp.TLS, module.HTTP.CheckRevoked, &module.HTTP.HTTPClientConfig.ProxyConfig, module.Dialer, registry, logger)
 		if httpConfig.FailIfSSL {
 			logger.Error("Final request was over SSL")
 			success = false
