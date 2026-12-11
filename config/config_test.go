@@ -240,6 +240,12 @@ func TestHideConfigSecrets(t *testing.T) {
 	if strings.Contains(string(c), "mysecret") {
 		t.Fatal("config's String method reveals authentication credentials.")
 	}
+	if strings.Contains(string(c), "endpoint-password-secret") {
+		t.Fatal("config marshaling reveals oauth2 endpoint_params password.")
+	}
+	if !strings.Contains(string(c), "grant_type: password") {
+		t.Fatal("expected non-secret endpoint_params to remain visible")
+	}
 }
 
 func TestIsEncodingAcceptable(t *testing.T) {
