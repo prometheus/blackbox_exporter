@@ -388,6 +388,14 @@ validate_additional_rrs:
   fail_if_none_matches_regexp:
     [ - <regex>, ... ]
 
+# Emit probe_dns_answer_hash, an FNV-32a hash of the answer RRs with TTLs
+# zeroed. Useful for detecting content changes for types such as NS or SOA
+# without putting RR strings on metric labels.
+[ hash_answer_rrs: <boolean> | default = false ]
+
+# Emit probe_dns_authority_hash for the authority section, same hashing rules.
+[ hash_authority_rrs: <boolean> | default = false ]
+
 ```
 
 ### `<icmp_probe>`
