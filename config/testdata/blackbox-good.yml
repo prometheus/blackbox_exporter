@@ -149,3 +149,12 @@ modules:
         tls_config:
           cert_file: "/etc/blackbox_exporter/client.crt"
           key_file: "/etc/blackbox_exporter/client.key"
+  http_sigv4:
+    prober: http
+    timeout: 5s
+    http:
+      sigv4:
+        region: us-east-1
+        service_name: s3
+        access_key: AKIAEXAMPLE
+        secret_key: mysecret

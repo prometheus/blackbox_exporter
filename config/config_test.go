@@ -211,6 +211,14 @@ func TestLoadBadConfigs(t *testing.T) {
 			input: "testdata/invalid-http-oauth2-jwt-bearer-signature-algorithm.yml",
 			want:  `error parsing config file: valid signature algorithms are RS256, RS384 and RS512`,
 		},
+		{
+			input: "testdata/invalid-http-sigv4-with-basic-auth.yml",
+			want:  `error parsing config file: at most one of basic_auth, authorization, oauth2, bearer_token, bearer_token_file & sigv4 must be configured`,
+		},
+		{
+			input: "testdata/invalid-http-sigv4-access-key-only.yml",
+			want:  `error parsing config file: must provide a AWS SigV4 Access key and Secret Key if credentials are specified in the SigV4 config`,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.input, func(t *testing.T) {
