@@ -1573,12 +1573,13 @@ func TestHTTPUsesTargetAsTLSServerName(t *testing.T) {
 }
 
 func TestHTTPUsesHostHeaderWithPortAsTLSServerName(t *testing.T) {
-	// Create a test certificate that is valid for "localhost" only, so the
-	// probe has to send the name from the Host header to verify it.
+	// Create a test certificate that is valid for "localhost" and ::1 only,
+	// not for the 127.0.0.1 address the server listens on, so the probe has
+	// to send the name from the Host header to verify it.
 	certExpiry := time.Now().AddDate(0, 0, 1)
 	testCertTmpl := generateCertificateTemplate(certExpiry, false)
 	testCertTmpl.IsCA = true
-	testCertTmpl.IPAddresses = nil
+	testCertTmpl.IPAddresses = []net.IP{net.IPv6loopback}
 	_, testcertPem, testKey := generateSelfSignedCertificate(testCertTmpl)
 
 	tmpCaFile, err := os.CreateTemp("", "cafile.pem")
@@ -1611,7 +1612,12 @@ func TestHTTPUsesHostHeaderWithPortAsTLSServerName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, host := range []string{"localhost", "localhost:" + tsURL.Port()} {
+	for _, host := range []string{
+		"localhost",
+		"localhost:" + tsURL.Port(),
+		"[::1]",
+		"[::1]:" + tsURL.Port(),
+	} {
 		t.Run(host, func(t *testing.T) {
 			registry := prometheus.NewRegistry()
 			module := config.Module{
