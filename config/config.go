@@ -532,6 +532,12 @@ func (s *DNSProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	if s.QueryName == "" {
 		return errors.New("query name must be set for DNS module")
 	}
+	if s.TransportProtocol != "" && s.TransportProtocol != "udp" && s.TransportProtocol != "tcp" {
+		return fmt.Errorf("invalid DNS transport_protocol '%s', expected udp or tcp", s.TransportProtocol)
+	}
+	if s.DNSOverTLS && s.TransportProtocol != "tcp" {
+		return errors.New("dns_over_tls requires transport_protocol to be tcp")
+	}
 	if s.QueryClass != "" {
 		if _, ok := dns.StringToClass[s.QueryClass]; !ok {
 			return fmt.Errorf("query class '%s' is not valid", s.QueryClass)

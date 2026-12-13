@@ -112,6 +112,18 @@ func TestLoadBadConfigs(t *testing.T) {
 			want:  "error parsing config file: query type 'X' is not valid",
 		},
 		{
+			input: "testdata/invalid-dns-transport.yml",
+			want:  "error parsing config file: invalid DNS transport_protocol 'sctp', expected udp or tcp",
+		},
+		{
+			input: "testdata/invalid-dns-tls-udp.yml",
+			want:  "error parsing config file: dns_over_tls requires transport_protocol to be tcp",
+		},
+		{
+			input: "testdata/invalid-dns-tls-default.yml",
+			want:  "error parsing config file: dns_over_tls requires transport_protocol to be tcp",
+		},
+		{
 			input: "testdata/invalid-http-header-match.yml",
 			want:  "error parsing config file: regexp must be set for HTTP header matchers",
 		},

@@ -1,0 +1,7 @@
+modules:
+  dns_test:
+    prober: dns
+    dns:
+      query_name: example.com
+      transport_protocol: udp
+      dns_over_tls: true
