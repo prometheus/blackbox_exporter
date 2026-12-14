@@ -655,3 +655,70 @@ func TestDNSMetrics(t *testing.T) {
 
 	checkMetrics(expectedMetrics, mfs, t)
 }
+
+func TestDNSEDNS0(t *testing.T) {
+	tests := []struct {
+		name        string
+		probe       config.DNSProbe
+		wantOPT     bool
+		wantUDPSize uint16
+	}{
+		{
+			name: "no EDNS when size unset",
+			probe: config.DNSProbe{
+				IPProtocol:         "ip4",
+				IPProtocolFallback: true,
+				QueryName:          "example.com",
+				Recursion:          true,
+			},
+			wantOPT: false,
+		},
+		{
+			name: "EDNS OPT present when size set",
+			probe: config.DNSProbe{
+				IPProtocol:         "ip4",
+				IPProtocolFallback: true,
+				QueryName:          "example.com",
+				Recursion:          true,
+				EDNSUDPSize:        4096,
+			},
+			wantOPT:     true,
+			wantUDPSize: 4096,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				gotOPT     bool
+				gotUDPSize uint16
+			)
+			handler := func(w dns.ResponseWriter, r *dns.Msg) {
+				if opt := r.IsEdns0(); opt != nil {
+					gotOPT = true
+					gotUDPSize = opt.UDPSize()
+				}
+				m := new(dns.Msg)
+				m.SetReply(r)
+				_ = w.WriteMsg(m)
+			}
+			server, addr := startDNSServer("udp", handler)
+			defer server.Shutdown()
+
+			module := config.Module{Timeout: time.Second, DNS: tt.probe}
+			registry := prometheus.NewRegistry()
+			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			result := ProbeDNS(testCTX, addr.String(), module, registry, promslog.NewNopLogger())
+			if !result {
+				t.Fatalf("DNS probe failed, expected success")
+			}
+			if gotOPT != tt.wantOPT {
+				t.Errorf("EDNS0 OPT present = %v, want %v", gotOPT, tt.wantOPT)
+			}
+			if tt.wantOPT && gotUDPSize != tt.wantUDPSize {
+				t.Errorf("EDNS0 UDP size = %d, want %d", gotUDPSize, tt.wantUDPSize)
+			}
+		})
+	}
+}
