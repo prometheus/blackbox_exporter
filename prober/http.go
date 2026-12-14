@@ -178,6 +178,7 @@ type transport struct {
 	Transport             http.RoundTripper
 	NoServerNameTransport http.RoundTripper
 	firstHost             string
+	origHost              string
 	logger                *slog.Logger
 
 	mu      sync.Mutex
@@ -185,10 +186,11 @@ type transport struct {
 	current *roundTripTrace
 }
 
-func newTransport(rt, noServerName http.RoundTripper, logger *slog.Logger) *transport {
+func newTransport(rt, noServerName http.RoundTripper, origHost string, logger *slog.Logger) *transport {
 	return &transport{
 		Transport:             rt,
 		NoServerNameTransport: noServerName,
+		origHost:              origHost,
 		logger:                logger,
 		traces:                []*roundTripTrace{},
 	}
@@ -208,7 +210,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		t.firstHost = req.URL.Host
 	}
 
-	if t.firstHost != req.URL.Host {
+	if t.firstHost != req.URL.Host && !strings.EqualFold(t.origHost, req.URL.Host) {
 		// This is a redirect to something other than the initial host,
 		// so TLS ServerName should not be set.
 		t.logger.Debug("Address does not match first address, not sending TLS ServerName", "first", t.firstHost, "address", req.URL.Host)
@@ -486,7 +488,8 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 	// Inject transport that tracks traces for each redirect,
 	// and does not set TLS ServerNames on redirect if needed.
-	tt := newTransport(client.Transport, noServerName, logger)
+	origHost := targetURL.Host
+	tt := newTransport(client.Transport, noServerName, origHost, logger)
 
 	client.Transport = tt
 
@@ -504,7 +507,6 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		httpConfig.Method = "GET"
 	}
 
-	origHost := targetURL.Host
 	if ip != nil && !httpConfig.UseHTTP3 {
 		// Replace the host field in the URL with the IP we resolved if not using HTTP/3.
 		if targetPort == "" {

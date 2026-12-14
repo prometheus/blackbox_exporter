@@ -1702,6 +1702,157 @@ func TestHTTPUsesTargetAsTLSServerName(t *testing.T) {
 	}
 }
 
+func TestHTTPRedirectSameHostPreservesTLSServerName(t *testing.T) {
+	// Create a certificate valid only for custom.example.com (not localhost).
+	certExpiry := time.Now().AddDate(0, 0, 1)
+	testCertTmpl := generateCertificateTemplate(certExpiry, false)
+	testCertTmpl.IsCA = true
+	testCertTmpl.DNSNames = []string{"custom.example.com"}
+	_, testcertPem, testKey := generateSelfSignedCertificate(testCertTmpl)
+
+	caPath := filepath.Join(t.TempDir(), "cafile.pem")
+	if err := os.WriteFile(caPath, testcertPem, 0o600); err != nil {
+		t.Fatalf("Error writing CA tempfile: %s", err)
+	}
+
+	testKeyPem := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey)})
+	testcert, err := tls.X509KeyPair(testcertPem, testKeyPem)
+	if err != nil {
+		t.Fatalf("Failed to decode TLS testing keypair: %s", err)
+	}
+
+	var mu sync.Mutex
+	var seenSNIs []string
+	var serverURL string
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if r.TLS != nil {
+			seenSNIs = append(seenSNIs, r.TLS.ServerName)
+		}
+		targetURL := serverURL
+		mu.Unlock()
+
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, targetURL+"/redirected", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	ts.TLS = &tls.Config{
+		Certificates: []tls.Certificate{testcert},
+	}
+	ts.StartTLS()
+	defer ts.Close()
+
+	// Replace IP address with hostname so ProbeHTTP resolves DNS and rewrites targetURL.Host to the IP.
+	targetURL := strings.ReplaceAll(ts.URL, "127.0.0.1", "localhost")
+	targetURL = strings.ReplaceAll(targetURL, "[::1]", "localhost")
+	mu.Lock()
+	serverURL = targetURL
+	mu.Unlock()
+
+	registry := prometheus.NewRegistry()
+	module := config.Module{
+		Timeout: 5 * time.Second,
+		HTTP: config.HTTPProbe{
+			IPProtocol:         "ip4",
+			IPProtocolFallback: true,
+			HTTPClientConfig: pconfig.HTTPClientConfig{
+				FollowRedirects: true,
+				TLSConfig: pconfig.TLSConfig{
+					CAFile:     caPath,
+					ServerName: "custom.example.com",
+				},
+			},
+		},
+	}
+
+	result := ProbeHTTP(context.Background(), targetURL+"/", module, registry, promslog.NewNopLogger())
+	if !result {
+		t.Fatalf("TLS probe with same-host absolute redirect failed unexpectedly (seen SNIs: %v)", seenSNIs)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenSNIs) != 2 {
+		t.Fatalf("Expected 2 TLS handshakes (initial + redirect), got %d (%v)", len(seenSNIs), seenSNIs)
+	}
+	for i, sni := range seenSNIs {
+		if sni != "custom.example.com" {
+			t.Errorf("Hop %d: expected TLS ServerName %q, got %q", i, "custom.example.com", sni)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestTransportRoundTripHostMatching(t *testing.T) {
+	var usedTransport string
+	primary := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		usedTransport = "primary"
+		return &http.Response{StatusCode: http.StatusOK}, nil
+	})
+	noSNI := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		usedTransport = "no_sni"
+		return &http.Response{StatusCode: http.StatusOK}, nil
+	})
+
+	tt := newTransport(primary, noSNI, "example.com:8443", promslog.NewNopLogger())
+
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{
+			name: "initial request to resolved IP",
+			url:  "https://127.0.0.1:8443/",
+			want: "primary",
+		},
+		{
+			name: "relative redirect staying on resolved IP",
+			url:  "https://127.0.0.1:8443/next",
+			want: "primary",
+		},
+		{
+			name: "same-host absolute redirect using original hostname",
+			url:  "https://example.com:8443/login",
+			want: "primary",
+		},
+		{
+			name: "same-host absolute redirect with different case",
+			url:  "https://EXAMPLE.COM:8443/login",
+			want: "primary",
+		},
+		{
+			name: "different-host redirect drops configured ServerName",
+			url:  "https://other.example.com:8443/login",
+			want: "no_sni",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			usedTransport = ""
+			req, err := http.NewRequest(http.MethodGet, tc.url, nil)
+			if err != nil {
+				t.Fatalf("Failed to build request: %s", err)
+			}
+			if _, err := tt.RoundTrip(req); err != nil {
+				t.Fatalf("RoundTrip failed: %s", err)
+			}
+			if usedTransport != tc.want {
+				t.Errorf("RoundTrip(%q) used %q transport, want %q", tc.url, usedTransport, tc.want)
+			}
+		})
+	}
+}
+
 func TestHTTPCRLUnreachableReportsUnavailable(t *testing.T) {
 	// CRL responder that hangs until the probe context is cancelled,
 	// reproducing a "context deadline exceeded" during the CRL fetch.
