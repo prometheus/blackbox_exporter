@@ -45,8 +45,11 @@ const maxReflectionFiles = 128
 // unaryResult describes the outcome of a unary gRPC call.
 type unaryResult struct {
 	reflectionDuration time.Duration
-	statusCode         codes.Code
-	peer               *peer.Peer
+	// checkDuration covers only the call of the method, not the reflection
+	// lookup.
+	checkDuration time.Duration
+	statusCode    codes.Code
+	peer          *peer.Peer
 	// matched is nil when the module does not set expected_response.
 	matched *bool
 }
@@ -57,8 +60,13 @@ type unaryResult struct {
 func probeUnaryMethod(ctx context.Context, conn *grpc.ClientConn, probe config.GRPCProbe, logger *slog.Logger) (unaryResult, error) {
 	var res unaryResult
 
+	// A failure that carries no gRPC status of its own is reported as
+	// Unknown, so that alerts on a non-zero status code see it.
+	res.statusCode = codes.Unknown
+
 	serviceName, methodName, err := config.SplitGRPCMethod(probe.Method)
 	if err != nil {
+		res.statusCode = codes.InvalidArgument
 		return res, err
 	}
 
@@ -74,35 +82,42 @@ func probeUnaryMethod(ctx context.Context, conn *grpc.ClientConn, probe config.G
 		return res, fmt.Errorf("reflection lookup of %s/%s failed: %w", serviceName, methodName, err)
 	}
 	if method.IsStreamingClient() || method.IsStreamingServer() {
+		res.statusCode = codes.InvalidArgument
 		return res, fmt.Errorf("method %s/%s is a streaming method, only unary methods are supported", serviceName, methodName)
 	}
 
 	request := dynamicpb.NewMessage(method.Input())
 	if err := prototext.Unmarshal([]byte(probe.Request), request); err != nil {
+		res.statusCode = codes.InvalidArgument
 		return res, fmt.Errorf("cannot parse request as %s: %w", method.Input().FullName(), err)
 	}
 	var expected *dynamicpb.Message
 	if probe.ExpectedResponse != "" {
 		expected = dynamicpb.NewMessage(method.Output())
 		if err := prototext.Unmarshal([]byte(probe.ExpectedResponse), expected); err != nil {
+			res.statusCode = codes.InvalidArgument
 			return res, fmt.Errorf("cannot parse expected_response as %s: %w", method.Output().FullName(), err)
 		}
 	}
 
 	response := dynamicpb.NewMessage(method.Output())
 	res.peer = new(peer.Peer)
+	checkStart := time.Now()
 	err = conn.Invoke(ctx, "/"+serviceName+"/"+methodName, request, response, grpc.Peer(res.peer))
+	res.checkDuration = time.Since(checkStart)
 	if err != nil {
 		s, _ := status.FromError(err)
 		res.statusCode = s.Code()
 		return res, err
 	}
+	res.statusCode = codes.OK
 
 	if expected != nil {
 		matched := proto.Equal(expected, response)
 		res.matched = &matched
 		if !matched {
 			logger.Debug("gRPC response differs from expected_response", "response", prototext.MarshalOptions{}.Format(response))
+			res.statusCode = codes.Unknown
 			return res, errors.New("gRPC response does not match expected_response")
 		}
 	}

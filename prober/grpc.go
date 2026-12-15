@@ -123,6 +123,15 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 		durationGaugeVec.WithLabelValues("reflection")
 	}
 
+	var responseMatchGauge prometheus.Gauge
+	if module.GRPC.Method != "" && module.GRPC.ExpectedResponse != "" {
+		responseMatchGauge = prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "probe_grpc_response_match",
+			Help: "Indicates if the response matched expected_response",
+		})
+		registry.MustRegister(responseMatchGauge)
+	}
+
 	registry.MustRegister(durationGaugeVec)
 	registry.MustRegister(isSSLGauge)
 	registry.MustRegister(statusCodeGauge)
@@ -204,28 +213,23 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 		statusCode    codes.Code
 		serverPeer    *peer.Peer
 		servingStatus string
+		checkDuration time.Duration
 	)
 	if unaryMethod {
 		var res unaryResult
 		res, err = probeUnaryMethod(ctx, conn, module.GRPC, logger)
 		ok = err == nil
-		statusCode, serverPeer = res.statusCode, res.peer
+		statusCode, serverPeer, checkDuration = res.statusCode, res.peer, res.checkDuration
 		durationGaugeVec.WithLabelValues("reflection").Add(res.reflectionDuration.Seconds())
-		if res.matched != nil {
-			responseMatchGauge := prometheus.NewGauge(prometheus.GaugeOpts{
-				Name: "probe_grpc_response_match",
-				Help: "Indicates if the response matched expected_response",
-			})
-			registry.MustRegister(responseMatchGauge)
-			if *res.matched {
-				responseMatchGauge.Set(1)
-			}
+		if responseMatchGauge != nil && res.matched != nil && *res.matched {
+			responseMatchGauge.Set(1)
 		}
 	} else {
 		client := NewGrpcHealthCheckClient(conn)
 		ok, statusCode, serverPeer, servingStatus, err = client.Check(ctx, module.GRPC.Service, md)
+		checkDuration = time.Since(checkStart)
 	}
-	durationGaugeVec.WithLabelValues("check").Add(time.Since(checkStart).Seconds())
+	durationGaugeVec.WithLabelValues("check").Add(checkDuration.Seconds())
 
 	if !unaryMethod {
 		for servingStatusName := range grpc_health_v1.HealthCheckResponse_ServingStatus_value {

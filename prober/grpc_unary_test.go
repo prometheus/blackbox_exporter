@@ -104,6 +104,7 @@ func TestGRPCUnaryMethod(t *testing.T) {
 				ExpectedResponse: `status: SERVING`,
 			},
 			wantErr:     "does not match expected_response",
+			wantCode:    codes.Unknown,
 			wantMatched: new(false),
 		},
 		{
@@ -119,19 +120,22 @@ func TestGRPCUnaryMethod(t *testing.T) {
 			wantCode: codes.NotFound,
 		},
 		{
-			name:    "unknown method",
-			probe:   config.GRPCProbe{Method: "grpc.health.v1.Health/Missing"},
-			wantErr: "has no method Missing",
+			name:     "unknown method",
+			probe:    config.GRPCProbe{Method: "grpc.health.v1.Health/Missing"},
+			wantErr:  "has no method Missing",
+			wantCode: codes.Unknown,
 		},
 		{
-			name:    "streaming method",
-			probe:   config.GRPCProbe{Method: "grpc.health.v1.Health/Watch", Request: `service: "service"`},
-			wantErr: "streaming method",
+			name:     "streaming method",
+			probe:    config.GRPCProbe{Method: "grpc.health.v1.Health/Watch", Request: `service: "service"`},
+			wantErr:  "streaming method",
+			wantCode: codes.InvalidArgument,
 		},
 		{
-			name:    "request with an unknown field",
-			probe:   config.GRPCProbe{Method: "grpc.health.v1.Health/Check", Request: `nope: 1`},
-			wantErr: "cannot parse request as grpc.health.v1.HealthCheckRequest",
+			name:     "request with an unknown field",
+			probe:    config.GRPCProbe{Method: "grpc.health.v1.Health/Check", Request: `nope: 1`},
+			wantErr:  "cannot parse request as grpc.health.v1.HealthCheckRequest",
+			wantCode: codes.InvalidArgument,
 		},
 		{
 			name: "expected response with an unknown field",
@@ -140,7 +144,8 @@ func TestGRPCUnaryMethod(t *testing.T) {
 				Request:          `service: "service"`,
 				ExpectedResponse: `nope: 1`,
 			},
-			wantErr: "cannot parse expected_response as grpc.health.v1.HealthCheckResponse",
+			wantErr:  "cannot parse expected_response as grpc.health.v1.HealthCheckResponse",
+			wantCode: codes.InvalidArgument,
 		},
 	}
 	for _, tc := range tests {
@@ -177,6 +182,56 @@ func TestGRPCUnaryMethodWithoutReflection(t *testing.T) {
 	}
 }
 
+func TestProbeGRPCUnaryMethodFailsBeforeCall(t *testing.T) {
+	if os.Getenv("CI") == "true" {
+		t.Skip("skipping; CI is failing on ipv6 dns requests")
+	}
+
+	addr := startUnaryTestServer(t, true)
+	registry := prometheus.NewRegistry()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	result := ProbeGRPC(ctx, addr, config.Module{
+		Timeout: time.Second,
+		GRPC: config.GRPCProbe{
+			PreferredIPProtocol: "ip4",
+			IPProtocolFallback:  true,
+			Method:              "grpc.health.v1.Health/Missing",
+			ExpectedResponse:    `status: SERVING`,
+		},
+	}, registry, promslog.NewNopLogger())
+	if result {
+		t.Fatal("expected the probe to fail")
+	}
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRegistryResults(map[string]float64{
+		"probe_grpc_status_code":    float64(codes.Unknown),
+		"probe_grpc_response_match": 0,
+	}, mfs, t)
+	var checkSeen bool
+	for _, mf := range mfs {
+		if mf.GetName() != "probe_grpc_duration_seconds" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			if m.GetLabel()[0].GetValue() != "check" {
+				continue
+			}
+			checkSeen = true
+			if m.GetGauge().GetValue() != 0 {
+				t.Errorf("the check phase must not count the reflection lookup, got %v", m.GetGauge().GetValue())
+			}
+		}
+	}
+	if !checkSeen {
+		t.Error("expected a check phase in probe_grpc_duration_seconds")
+	}
+}
+
 func TestProbeGRPCUnaryMethod(t *testing.T) {
 	if os.Getenv("CI") == "true" {
 		t.Skip("skipping; CI is failing on ipv6 dns requests")
@@ -189,9 +244,10 @@ func TestProbeGRPCUnaryMethod(t *testing.T) {
 		expected string
 		success  bool
 		match    float64
+		code     codes.Code
 	}{
 		{name: "matching response", expected: `status: SERVING`, success: true, match: 1},
-		{name: "different response", expected: `status: NOT_SERVING`, success: false, match: 0},
+		{name: "different response", expected: `status: NOT_SERVING`, success: false, match: 0, code: codes.Unknown},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -224,7 +280,7 @@ func TestProbeGRPCUnaryMethod(t *testing.T) {
 			}
 			checkRegistryResults(map[string]float64{
 				"probe_grpc_ssl":            0,
-				"probe_grpc_status_code":    0,
+				"probe_grpc_status_code":    float64(tc.code),
 				"probe_grpc_response_match": tc.match,
 			}, mfs, t)
 			checkMetrics(map[string]map[string]map[string]struct{}{
