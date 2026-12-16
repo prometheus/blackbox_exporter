@@ -356,12 +356,12 @@ type Label struct {
 }
 
 type QueryResponse struct {
-	Expect               Regexp  `yaml:"expect,omitempty" json:"expect,omitzero"`
-	ExpectBytes          string  `yaml:"expect_bytes,omitempty" json:"expect_bytes,omitempty"`
-	ExpectWithoutNewline bool    `yaml:"expect_without_newline,omitempty" json:"expect_without_newline,omitempty"`
-	Labels               []Label `yaml:"labels,omitempty" json:"labels,omitempty"`
-	Send                 string  `yaml:"send,omitempty" json:"send,omitempty"`
-	StartTLS             bool    `yaml:"starttls,omitempty" json:"starttls,omitempty"`
+	Expect              Regexp  `yaml:"expect,omitempty" json:"expect,omitzero"`
+	ExpectBytes         string  `yaml:"expect_bytes,omitempty" json:"expect_bytes,omitempty"`
+	SkipNewlineOnExpect bool    `yaml:"skip_newline_on_expect,omitempty" json:"skip_newline_on_expect,omitempty"`
+	Labels              []Label `yaml:"labels,omitempty" json:"labels,omitempty"`
+	Send                string  `yaml:"send,omitempty" json:"send,omitempty"`
+	StartTLS            bool    `yaml:"starttls,omitempty" json:"starttls,omitempty"`
 }
 
 type TCPProbe struct {
@@ -585,11 +585,11 @@ func (s *UnixProbe) UnmarshalYAML(unmarshal func(any) error) error {
 
 func validateQueryResponses(qrs []QueryResponse) error {
 	for _, qr := range qrs {
-		if !qr.ExpectWithoutNewline {
+		if !qr.SkipNewlineOnExpect {
 			continue
 		}
 		if qr.Expect.Regexp == nil {
-			return errors.New("expect_without_newline requires expect")
+			return errors.New("skip_newline_on_expect requires expect")
 		}
 	}
 	return nil
@@ -674,8 +674,8 @@ func (s *WebsocketProbe) UnmarshalYAML(unmarshal func(any) error) error {
 		return err
 	}
 	for _, qr := range s.QueryResponse {
-		if qr.ExpectWithoutNewline {
-			return errors.New("expect_without_newline is not supported for websocket probes")
+		if qr.SkipNewlineOnExpect {
+			return errors.New("skip_newline_on_expect is not supported for websocket probes")
 		}
 	}
 

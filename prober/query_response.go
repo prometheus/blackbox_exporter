@@ -184,7 +184,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 				match []int
 				err   error
 			)
-			if qr.ExpectWithoutNewline {
+			if qr.SkipNewlineOnExpect {
 				line, match, err = readUntilRegexpMatch(reader, qr.Expect, logger)
 			} else {
 				line, match, err = readLineUntilRegexpMatch(reader, qr.Expect, logger)

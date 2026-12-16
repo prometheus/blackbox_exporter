@@ -5,4 +5,4 @@ modules:
     websocket:
       query_response:
         - expect: "^ok"
-          expect_without_newline: true
+          skip_newline_on_expect: true

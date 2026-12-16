@@ -4,5 +4,5 @@ modules:
     timeout: 5s
     tcp:
       query_response:
-        - expect_without_newline: true
+        - skip_newline_on_expect: true
           send: "QUIT"

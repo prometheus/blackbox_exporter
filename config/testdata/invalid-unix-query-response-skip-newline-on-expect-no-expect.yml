@@ -1,0 +1,8 @@
+modules:
+  unix_test:
+    prober: unix
+    timeout: 5s
+    unix:
+      query_response:
+        - skip_newline_on_expect: true
+          send: "QUIT"

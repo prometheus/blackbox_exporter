@@ -751,9 +751,9 @@ func TestTCPConnectionQueryResponseNoNewline(t *testing.T) {
 			IPProtocolFallback: true,
 			QueryResponse: []config.QueryResponse{
 				{
-					Expect:               config.MustNewRegexp("^SSH-2.0-([^ -]+)(?: (.*))?$"),
-					ExpectWithoutNewline: true,
-					Send:                 "CONFIRM ${1}",
+					Expect:              config.MustNewRegexp("^SSH-2.0-([^ -]+)(?: (.*))?$"),
+					SkipNewlineOnExpect: true,
+					Send:                "CONFIRM ${1}",
 					Labels: []config.Label{
 						{
 							Name:  "ssh_version",
