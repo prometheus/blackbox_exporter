@@ -48,12 +48,7 @@ import (
 	"github.com/prometheus/blackbox_exporter/config"
 )
 
-func matchRegularExpressions(reader io.Reader, httpConfig config.HTTPProbe, logger *slog.Logger) bool {
-	body, err := io.ReadAll(reader)
-	if err != nil {
-		logger.Error("Error reading HTTP body", "err", err)
-		return false
-	}
+func matchRegularExpressions(body []byte, httpConfig config.HTTPProbe, logger *slog.Logger) bool {
 	for _, expression := range httpConfig.FailIfBodyMatchesRegexp {
 		if expression.Match(body) {
 			logger.Error("Body matched regular expression", "regexp", expression)
@@ -69,13 +64,7 @@ func matchRegularExpressions(reader io.Reader, httpConfig config.HTTPProbe, logg
 	return true
 }
 
-func matchCELExpressions(ctx context.Context, reader io.Reader, httpConfig config.HTTPProbe, logger *slog.Logger) bool {
-	body, err := io.ReadAll(reader)
-	if err != nil {
-		logger.Error("Error reading HTTP body", "err", err)
-		return false
-	}
-
+func matchCELExpressions(ctx context.Context, body []byte, httpConfig config.HTTPProbe, logger *slog.Logger) bool {
 	var bodyJSON any
 	if err := json.Unmarshal(body, &bodyJSON); err != nil {
 		logger.Error("Error unmarshalling HTTP body to JSON", "err", err)
@@ -663,8 +652,24 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 		byteCounter := &byteCounter{ReadCloser: resp.Body}
 
-		if success && (len(httpConfig.FailIfBodyMatchesRegexp) > 0 || len(httpConfig.FailIfBodyNotMatchesRegexp) > 0) {
-			success = matchRegularExpressions(byteCounter, httpConfig, logger)
+		bodyRegexpChecks := len(httpConfig.FailIfBodyMatchesRegexp) > 0 || len(httpConfig.FailIfBodyNotMatchesRegexp) > 0
+		bodyCELChecks := httpConfig.FailIfBodyJSONMatchesCEL != nil || httpConfig.FailIfBodyJSONNotMatchesCEL != nil
+		var body []byte
+		if success && (bodyRegexpChecks || bodyCELChecks) {
+			body, err = io.ReadAll(byteCounter)
+			if err != nil {
+				logger.Error("Error reading HTTP body", "err", err)
+				success = false
+				if bodyRegexpChecks {
+					probeFailedDueToRegex.Set(1)
+				} else {
+					probeFailedDueToCEL.Set(1)
+				}
+			}
+		}
+
+		if success && bodyRegexpChecks {
+			success = matchRegularExpressions(body, httpConfig, logger)
 			if success {
 				probeFailedDueToRegex.Set(0)
 			} else {
@@ -672,8 +677,8 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 			}
 		}
 
-		if success && (httpConfig.FailIfBodyJSONMatchesCEL != nil || httpConfig.FailIfBodyJSONNotMatchesCEL != nil) {
-			success = matchCELExpressions(ctx, byteCounter, httpConfig, logger)
+		if success && bodyCELChecks {
+			success = matchCELExpressions(ctx, body, httpConfig, logger)
 			if success {
 				probeFailedDueToCEL.Set(0)
 			} else {
