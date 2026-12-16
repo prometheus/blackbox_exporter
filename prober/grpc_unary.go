@@ -116,8 +116,9 @@ func probeUnaryMethod(ctx context.Context, conn *grpc.ClientConn, probe config.G
 		matched := proto.Equal(expected, response)
 		res.matched = &matched
 		if !matched {
+			// The server answered with OK, so the status code is kept as is
+			// and the mismatch is reported through probe_grpc_response_match.
 			logger.Debug("gRPC response differs from expected_response", "response", prototext.MarshalOptions{}.Format(response))
-			res.statusCode = codes.Unknown
 			return res, errors.New("gRPC response does not match expected_response")
 		}
 	}

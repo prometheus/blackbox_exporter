@@ -104,7 +104,7 @@ func TestGRPCUnaryMethod(t *testing.T) {
 				ExpectedResponse: `status: SERVING`,
 			},
 			wantErr:     "does not match expected_response",
-			wantCode:    codes.Unknown,
+			wantCode:    codes.OK,
 			wantMatched: new(false),
 		},
 		{
@@ -247,7 +247,7 @@ func TestProbeGRPCUnaryMethod(t *testing.T) {
 		code     codes.Code
 	}{
 		{name: "matching response", expected: `status: SERVING`, success: true, match: 1},
-		{name: "different response", expected: `status: NOT_SERVING`, success: false, match: 0, code: codes.Unknown},
+		{name: "different response", expected: `status: NOT_SERVING`, success: false, match: 0, code: codes.OK},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
