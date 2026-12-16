@@ -46,6 +46,7 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 func matchRegularExpressions(reader io.Reader, httpConfig config.HTTPProbe, logger *slog.Logger) bool {
@@ -291,7 +292,8 @@ func (bc *byteCounter) Read(p []byte) (int, error) {
 
 var userAgentDefaultHeader = fmt.Sprintf("Blackbox-Exporter/%s", version.Version)
 
-func ProbeHTTP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) (success bool) {
+func ProbeHTTP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) (success bool) {
+	f = withRejectGauge(registry, f, "http")
 	var redirects int
 	var (
 		durationGaugeVec = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -403,6 +405,12 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 	targetHost := targetURL.Hostname()
 	targetPort := targetURL.Port()
+	if f != nil {
+		if err := f.Target(ctx, targetHost); err != nil {
+			logger.Error("Target rejected by filter", "err", err)
+			return false
+		}
+	}
 
 	var ip *net.IPAddr
 	if shouldResolveDNSWithProxy(module.HTTP) {
@@ -451,6 +459,11 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 			TLSClientConfig: tlsConfig,
 			QUICConfig:      &quic.Config{},
 		}
+		if f != nil {
+			http3Transport.Dial = func(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+				return dialQUIC(ctx, f, addr, tlsCfg, cfg)
+			}
+		}
 		defer http3Transport.Close()
 
 		client = &http.Client{
@@ -459,7 +472,11 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 	} else {
 		// For standard HTTP/HTTPS, create client from config
-		client, err = pconfig.NewClientFromConfig(httpClientConfig, "http_probe", pconfig.WithKeepAlivesDisabled())
+		clientOpts := []pconfig.HTTPClientOption{pconfig.WithKeepAlivesDisabled()}
+		if f != nil {
+			clientOpts = append(clientOpts, pconfig.WithDialContextFunc(filter.Dialer(ctx, f).DialContext))
+		}
+		client, err = pconfig.NewClientFromConfig(httpClientConfig, "http_probe", clientOpts...)
 		if err != nil {
 			logger.Error("Error generating HTTP client", "err", err)
 			return false
@@ -470,7 +487,7 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		serverNamelessConfig := httpClientConfig
 		serverNamelessConfig.TLSConfig.ServerName = ""
 
-		noServerName, err = pconfig.NewRoundTripperFromConfig(serverNamelessConfig, "http_probe", pconfig.WithKeepAlivesDisabled())
+		noServerName, err = pconfig.NewRoundTripperFromConfig(serverNamelessConfig, "http_probe", clientOpts...)
 		if err != nil {
 			logger.Error("Error generating HTTP client without ServerName", "err", err)
 			return false
@@ -777,7 +794,7 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(resp.TLS)).Set(1)
 		probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(resp.TLS).Unix()))
 		probeSSLLastInformation.WithLabelValues(getFingerprint(resp.TLS), getSubject(resp.TLS), getIssuer(resp.TLS), getDNSNames(resp.TLS), getSerialNumber(resp.TLS)).Set(1)
-		checkCRL(ctx, resp.TLS, module.HTTP.CheckRevoked, &module.HTTP.HTTPClientConfig.ProxyConfig, registry, logger)
+		checkCRL(ctx, resp.TLS, module.HTTP.CheckRevoked, &module.HTTP.HTTPClientConfig.ProxyConfig, registry, logger, f)
 		if httpConfig.FailIfSSL {
 			logger.Error("Final request was over SSL")
 			success = false

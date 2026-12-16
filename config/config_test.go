@@ -14,6 +14,9 @@
 package config
 
 import (
+	"context"
+	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -194,6 +197,42 @@ func TestLoadBadConfigs(t *testing.T) {
 		{
 			input: "testdata/invalid-tcp-query-response-label-name.yml",
 			want:  `error parsing config file: invalid query_response label name: "__reserved__"`,
+		},
+		{
+			input: "testdata/invalid-filter-field.yml",
+			want:  "error parsing config file: yaml: unmarshal errors:\n  line 5: field deny_cidr not found in type config.filterYAML",
+		},
+		{
+			input: "testdata/invalid-filter-bare-ip.yml",
+			want:  "error parsing config file: deny_cidrs: \"10.0.0.5\" is not a CIDR, write \"10.0.0.5/32\"",
+		},
+		{
+			input: "testdata/invalid-filter-host-bits.yml",
+			want:  "error parsing config file: allow_cidrs: \"10.0.0.5/8\" has host bits set, write \"10.0.0.0/8\" or \"10.0.0.5/32\"",
+		},
+		{
+			input: "testdata/invalid-filter-ipv4-mapped.yml",
+			want:  "error parsing config file: deny_cidrs: \"::ffff:127.0.0.0/104\" is an IPv4-mapped prefix, write \"127.0.0.0/8\"",
+		},
+		{
+			input: "testdata/invalid-filter-zone.yml",
+			want:  "error parsing config file: deny_cidrs: \"fe80::%lo0/10\" has an IPv6 zone, remove it",
+		},
+		{
+			input: "testdata/invalid-filter-null-entry.yml",
+			want:  "error parsing config file: deny_cidrs: empty entry",
+		},
+		{
+			input: "testdata/invalid-filter-host-regexp.yml",
+			want:  "error parsing config file: deny_hosts: \"(\": error parsing regexp: missing closing ): `(`",
+		},
+		{
+			input: "testdata/invalid-filter-host-anchor.yml",
+			want:  "error parsing config file: allow_hosts: \"foo)|(bar\": error parsing regexp: unexpected ): `foo)|(bar`",
+		},
+		{
+			input: "testdata/invalid-filter-unix.yml",
+			want:  "error parsing config file: filter is not supported by the unix prober",
 		},
 		{
 			input: "testdata/invalid-unix-query-response-duplicate-label.yml",
@@ -386,5 +425,138 @@ modules:
 	}
 	if module.Websocket.HTTPClientConfig.BasicAuth.Username != "myuser" {
 		t.Errorf("Expected username 'myuser', got '%s'", module.Websocket.HTTPClientConfig.BasicAuth.Username)
+	}
+}
+
+func TestFilterUnmarshal(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    Filter
+		wantErr string
+	}{
+		{
+			name:  "allow and deny",
+			input: "allow_cidrs: [10.0.0.0/8]\ndeny_cidrs: [10.0.0.5/32, \"::1/128\"]",
+			want: Filter{
+				AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+				DenyCIDRs:  []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32"), netip.MustParsePrefix("::1/128")},
+			},
+		},
+		{name: "empty", input: "{}", want: Filter{}},
+		{name: "bare ipv4", input: "deny_cidrs: [10.0.0.5]", wantErr: `deny_cidrs: "10.0.0.5" is not a CIDR, write "10.0.0.5/32"`},
+		{name: "bare ipv6", input: "allow_cidrs: [\"::1\"]", wantErr: `allow_cidrs: "::1" is not a CIDR, write "::1/128"`},
+		{name: "host bits", input: "allow_cidrs: [10.0.0.5/8]", wantErr: `allow_cidrs: "10.0.0.5/8" has host bits set, write "10.0.0.0/8" or "10.0.0.5/32"`},
+		{name: "ipv4-mapped", input: "deny_cidrs: [\"::ffff:127.0.0.0/104\"]", wantErr: `deny_cidrs: "::ffff:127.0.0.0/104" is an IPv4-mapped prefix, write "127.0.0.0/8"`},
+		{name: "ipv4-mapped host bits", input: "allow_cidrs: [\"::ffff:10.0.0.5/104\"]", wantErr: `allow_cidrs: "::ffff:10.0.0.5/104" is an IPv4-mapped prefix, write "10.0.0.0/8"`},
+		{name: "ipv4-mapped short prefix", input: "deny_cidrs: [\"::ffff:0:0/80\"]", wantErr: `deny_cidrs: "::ffff:0:0/80" has host bits set, write "::/80" or "::ffff:0.0.0.0/128"`},
+		{name: "bad prefix length", input: "deny_cidrs: [10.0.0.0/33]", wantErr: "deny_cidrs: netip.ParsePrefix(\"10.0.0.0/33\"): prefix length out of range"},
+		{name: "zone", input: "deny_cidrs: [\"fe80::%lo0/10\"]", wantErr: `deny_cidrs: "fe80::%lo0/10" has an IPv6 zone, remove it`},
+		{name: "null cidr", input: "deny_cidrs: [~]", wantErr: "deny_cidrs: empty entry"},
+		{name: "null cidr block item", input: "allow_cidrs:\n  -\n", wantErr: "allow_cidrs: empty entry"},
+		{name: "null host", input: "deny_hosts: [~]", wantErr: "deny_hosts: empty entry"},
+		{name: "empty host", input: "allow_hosts: [\"\"]", wantErr: "allow_hosts: empty entry"},
+		{name: "bad host regexp", input: "deny_hosts: [\"(\"]", wantErr: "deny_hosts: \"(\": error parsing regexp: missing closing ): `(`"},
+		{name: "host escapes anchor", input: "allow_hosts: [\"foo)|(bar\"]", wantErr: "allow_hosts: \"foo)|(bar\": error parsing regexp: unexpected ): `foo)|(bar`"},
+		{name: "unknown field", input: "deny_cidr: [127.0.0.0/8]", wantErr: "yaml: unmarshal errors:\n  line 1: field deny_cidr not found in type config.filterYAML"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got Filter
+			dec := yaml.NewDecoder(strings.NewReader(tc.input))
+			dec.KnownFields(true)
+			err := dec.Decode(&got)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFilterRoundTrip(t *testing.T) {
+	var m Module
+	in := "prober: tcp\nfilter:\n  deny_cidrs: [127.0.0.0/8]\n  allow_hosts: ['.*\\.example\\.com']\n"
+	if err := yaml.Unmarshal([]byte(in), &m); err != nil {
+		t.Fatal(err)
+	}
+	out, err := yaml.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "filter:\n    deny_cidrs:\n        - 127.0.0.0/8\n    allow_hosts:\n        - .*\\.example\\.com\n") {
+		t.Fatalf("marshaled module does not contain the filter:\n%s", out)
+	}
+}
+
+func TestFilterRules(t *testing.T) {
+	// Without lists there is no filter, so the probe output stays as before.
+	if f := (Filter{}).Rules(); f != nil {
+		t.Fatalf("Rules = %v, want nil without lists", f)
+	}
+	// Each list turns the filter on by itself.
+	for _, tc := range []struct {
+		in   string
+		host string
+		addr string
+	}{
+		{in: "allow_cidrs: [192.0.2.0/24]", addr: "198.51.100.1:80"},
+		{in: "deny_cidrs: [192.0.2.0/24]", addr: "192.0.2.1:80"},
+		{in: "allow_hosts: ['good']", host: "bad"},
+		{in: "deny_hosts: ['bad']", host: "bad"},
+	} {
+		var s Filter
+		if err := yaml.Unmarshal([]byte(tc.in), &s); err != nil {
+			t.Fatal(err)
+		}
+		f := s.Rules()
+		if f == nil {
+			t.Errorf("%s: Rules = nil, want a filter", tc.in)
+			continue
+		}
+		var err error
+		if tc.host != "" {
+			err = f.Target(context.Background(), tc.host)
+		} else {
+			err = f.Dial(context.Background(), netip.MustParseAddrPort(tc.addr))
+		}
+		if err == nil {
+			t.Errorf("%s: %s%s not rejected", tc.in, tc.host, tc.addr)
+		}
+	}
+	var s Filter
+	in := "allow_cidrs: [192.0.2.0/24]\ndeny_cidrs: [192.0.2.1/32]\nallow_hosts: ['.*\\.example\\.com']\ndeny_hosts: ['bad\\.example\\.com']"
+	if err := yaml.Unmarshal([]byte(in), &s); err != nil {
+		t.Fatal(err)
+	}
+	f := s.Rules()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		err      error
+		rejected bool
+	}{
+		{name: "allowed host", err: f.Target(ctx, "a.example.com")},
+		{name: "denied host", err: f.Target(ctx, "bad.example.com"), rejected: true},
+		{name: "other host", err: f.Target(ctx, "example.net"), rejected: true},
+		// Entries are anchored at both ends and ignore case.
+		{name: "allowed host upper case", err: f.Target(ctx, "A.EXAMPLE.COM")},
+		{name: "allowed host with suffix", err: f.Target(ctx, "a.example.com.evil.org"), rejected: true},
+		{name: "denied host with prefix", err: f.Target(ctx, "notbad.example.com")},
+		{name: "allowed address", err: f.Dial(ctx, netip.MustParseAddrPort("192.0.2.2:80"))},
+		{name: "denied address", err: f.Dial(ctx, netip.MustParseAddrPort("192.0.2.1:80")), rejected: true},
+		{name: "other address", err: f.Dial(ctx, netip.MustParseAddrPort("198.51.100.1:80")), rejected: true},
+	} {
+		if (tc.err != nil) != tc.rejected {
+			t.Errorf("%s: err = %v, want rejected %v", tc.name, tc.err, tc.rejected)
+		}
 	}
 }

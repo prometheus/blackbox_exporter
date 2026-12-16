@@ -314,6 +314,12 @@ Secure its endpoints with [TLS and basic authentication](#tls-and-basic-authenti
 
 Also see [SECURITY.md](SECURITY.md)
 
+### Filtering probe destinations
+
+A module [filter](CONFIGURATION.md#filter) can allow or deny probe targets by host, and connections by address range (CIDR).
+Use it on every module to keep probes away from internal addresses, such as loopback or a cloud metadata endpoint.
+A module without a filter is not filtered, and any `/probe` caller can select it with the `module` parameter.
+
 [circleci]: https://circleci.com/gh/prometheus/blackbox_exporter
 [hub]: https://hub.docker.com/r/prom/blackbox-exporter/
 [quay]: https://quay.io/repository/prometheus/blackbox-exporter

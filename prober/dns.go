@@ -26,6 +26,7 @@ import (
 	pconfig "github.com/prometheus/common/config"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 // validRRs checks a slice of RRs received from the server against a DNSRRValidator.
@@ -122,7 +123,8 @@ func validRcode(rcode int, valid []string, logger *slog.Logger) bool {
 	return false
 }
 
-func ProbeDNS(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) bool {
+func ProbeDNS(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) bool {
+	f = withRejectGauge(registry, f, "dns")
 	var dialProtocol string
 	probeDNSDurationGaugeVec := prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "probe_dns_duration_seconds",
@@ -195,6 +197,12 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 		}
 		targetAddr = target
 	}
+	if f != nil {
+		if err := f.Target(ctx, targetAddr); err != nil {
+			logger.Error("Target rejected by filter", "err", err)
+			return false
+		}
+	}
 	ip, lookupTime, err := chooseProtocol(ctx, module.DNS.IPProtocol, module.DNS.IPProtocolFallback, targetAddr, registry, logger)
 	if err != nil {
 		logger.Error("Error resolving address", "err", err)
@@ -220,6 +228,9 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 
 	client := new(dns.Client)
 	client.Net = dialProtocol
+	if f != nil {
+		client.Dialer = filter.Dialer(ctx, f)
+	}
 
 	if module.DNS.DNSOverTLS {
 		tlsConfig, err := pconfig.NewTLSConfig(&module.DNS.TLSConfig)
@@ -243,7 +254,7 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 			return false
 		}
 		logger.Debug("Using local address", "srcIP", srcIP)
-		client.Dialer = &net.Dialer{}
+		client.Dialer = filter.Dialer(ctx, f)
 		if module.DNS.TransportProtocol == "tcp" {
 			client.Dialer.LocalAddr = &net.TCPAddr{IP: srcIP}
 		} else {

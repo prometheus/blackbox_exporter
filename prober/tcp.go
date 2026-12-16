@@ -24,15 +24,22 @@ import (
 	pconfig "github.com/prometheus/common/config"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
-func dialTCP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) (net.Conn, error) {
+func dialTCP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) (net.Conn, error) {
 	var dialProtocol, dialTarget string
-	dialer := &net.Dialer{}
+	dialer := filter.Dialer(ctx, f)
 	targetAddress, port, err := net.SplitHostPort(target)
 	if err != nil {
 		logger.Error("Error splitting target address and port", "err", err)
 		return nil, err
+	}
+	if f != nil {
+		if err := f.Target(ctx, targetAddress); err != nil {
+			logger.Error("Target rejected by filter", "err", err)
+			return nil, err
+		}
 	}
 
 	ip, _, err := chooseProtocol(ctx, module.TCP.IPProtocol, module.TCP.IPProtocolFallback, targetAddress, registry, logger)
@@ -87,8 +94,9 @@ func dialTCP(ctx context.Context, target string, module config.Module, registry 
 	return tlsDialer.DialContext(ctx, dialProtocol, dialTarget)
 }
 
-func ProbeTCP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) bool {
-	conn, err := dialTCP(ctx, target, module, registry, logger)
+func ProbeTCP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) bool {
+	f = withRejectGauge(registry, f, "tcp")
+	conn, err := dialTCP(ctx, target, module, registry, logger, f)
 	if err != nil {
 		logger.Error("Error dialing TCP", "err", err)
 		return false
@@ -96,5 +104,5 @@ func ProbeTCP(ctx context.Context, target string, module config.Module, registry
 	defer conn.Close()
 	logger.Debug("Successfully dialed")
 
-	return probeQueryResponses(ctx, target, conn, module, "tcp", registry, logger)
+	return probeQueryResponses(ctx, target, conn, module, "tcp", registry, logger, f)
 }

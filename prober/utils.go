@@ -15,13 +15,20 @@ package prober
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"net"
+	"net/http/httptrace"
+	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/quic-go/quic-go"
+
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 var protocolToGauge = map[string]float64{
@@ -139,4 +146,95 @@ func ipHash(ip net.IP) float64 {
 		h.Write(ip.To16())
 	}
 	return float64(h.Sum32())
+}
+
+// withRejectGauge registers probe_failed_due_to_filter and sets it when f rejects, so every Filter sets it.
+func withRejectGauge(registry *prometheus.Registry, f filter.Filter, prober string) filter.Filter {
+	// Without a filter the probe output stays as it was before filters existed.
+	if f == nil {
+		return nil
+	}
+	rejected := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "probe_failed_due_to_filter",
+		Help: "Indicates if probe failed due to a filter",
+	}, []string{"prober"})
+	registry.MustRegister(rejected)
+	return gaugeFilter{Filter: f, rejected: rejected.WithLabelValues(prober)}
+}
+
+type gaugeFilter struct {
+	filter.Filter
+	rejected prometheus.Gauge
+}
+
+func (g gaugeFilter) Target(ctx context.Context, host string) error {
+	err := g.Filter.Target(ctx, host)
+	if err != nil {
+		g.rejected.Set(1)
+	}
+	return err
+}
+
+func (g gaugeFilter) Dial(ctx context.Context, addr netip.AddrPort) error {
+	err := g.Filter.Dial(ctx, addr)
+	if err != nil {
+		g.rejected.Set(1)
+	}
+	return err
+}
+
+// dialQUIC is an http3.Transport Dial that runs f.Dial, because QUIC does not use a net.Dialer.
+func dialQUIC(ctx context.Context, f filter.Filter, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	portNum, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("parse port %q: %w", port, err)
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	// The resolver API does not promise a non-empty result without an error.
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("lookup %s: no addresses", host)
+	}
+	// The default http3 dial prefers IPv4, so keep that order.
+	ip := ips[0]
+	for _, a := range ips {
+		if a.Unmap().Is4() {
+			ip = a
+			break
+		}
+	}
+	dst := netip.AddrPortFrom(ip.Unmap(), uint16(portNum))
+	network := "udp6"
+	if dst.Addr().Is4() {
+		network = "udp4"
+	}
+	if err := f.Dial(ctx, dst); err != nil {
+		return nil, &net.OpError{Op: "dial", Net: network, Addr: net.UDPAddrFromAddrPort(dst), Err: fmt.Errorf("rejected by filter: %w", err)}
+	}
+	// Emit the events the default http3 dial emits, which the probe's phase timings use.
+	trace := httptrace.ContextClientTrace(ctx)
+	if trace != nil && trace.ConnectStart != nil {
+		trace.ConnectStart("udp", dst.String())
+	}
+	if trace != nil && trace.TLSHandshakeStart != nil {
+		trace.TLSHandshakeStart()
+	}
+	conn, err := quic.DialAddrEarly(ctx, dst.String(), tlsCfg, cfg)
+	if trace != nil && trace.TLSHandshakeDone != nil {
+		var state tls.ConnectionState
+		if conn != nil {
+			state = conn.ConnectionState().TLS
+		}
+		trace.TLSHandshakeDone(state, err)
+	}
+	if trace != nil && trace.ConnectDone != nil {
+		trace.ConnectDone("udp", dst.String(), err)
+	}
+	return conn, err
 }

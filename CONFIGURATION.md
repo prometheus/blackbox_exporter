@@ -70,7 +70,54 @@ then a single address is selected to test, using the following logic:
   [ unix: <unix_probe> ]
   [ websocket: <websocket_probe> ]
 
+  # Rejects probe targets by host, and connections by destination address.
+  # A unix module with a filter fails to load.
+  [ filter: <filter> ]
+
 ```
+
+### `<filter>`
+
+```yml
+
+  # Addresses the probe may connect to. Checked on every connection, including
+  # redirects, proxies, OAuth2 token requests and CRL fetches.
+  # If empty, every address not denied is allowed.
+  allow_cidrs:
+    [ - <cidr> ... ]
+
+  # Addresses the probe must not connect to. Takes precedence over allow_cidrs.
+  deny_cidrs:
+    [ - <cidr> ... ]
+
+  # Target hosts the probe may use. Each entry is a regular expression that must
+  # match the whole host, case-insensitive. Checked once on the target, not on
+  # redirects. If empty, every host not denied is allowed.
+  allow_hosts:
+    [ - <regex> ... ]
+
+  # Target hosts the probe must not use. Takes precedence over allow_hosts.
+  deny_hosts:
+    [ - <regex> ... ]
+
+```
+
+A module with a filter:
+
+```yml
+modules:
+  http_public_only:
+    prober: http
+    filter:
+      deny_cidrs: [127.0.0.0/8, 10.0.0.0/8, 169.254.0.0/16, "::1/128"]
+      allow_hosts: ['.*\.example\.com']
+```
+
+* A rejection sets `probe_failed_due_to_filter{prober="<prober>"}` to 1 and fails the probe, unless the probe then connects to another allowed address. A rejected CRL fetch does not fail the probe. It sets `probe_ssl_crl_available` to 0, as any other failed CRL fetch does.
+* With CIDR lists set, `0.0.0.0` and `::` are rejected. Write a single address as `/32` or `/128`, and IPv4 ranges in IPv4 form, such as `127.0.0.0/8`.
+* A `.` in a host entry matches any character, so write `example\.com`. The host check is not a security boundary, because a redirect or another name for the same address escapes it.
+* With a proxy, the address check sees the proxy's address. A `grpc` module with a `filter` ignores the proxy environment variables, and so do the CRL fetches of a `tcp` module with a `filter`.
+* The unix prober does not support `filter`, so a unix module with a `filter` fails to load.
 
 ### `<http_probe>`
 ```yml

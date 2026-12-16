@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/netip"
 	"net/textproto"
 	"os"
 	"regexp"
@@ -40,6 +41,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
+
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 var (
@@ -305,6 +308,42 @@ type Module struct {
 	GRPC      GRPCProbe      `yaml:"grpc,omitempty" json:"grpc,omitzero"`
 	Unix      UnixProbe      `yaml:"unix,omitempty" json:"unix,omitzero"`
 	Websocket WebsocketProbe `yaml:"websocket,omitempty" json:"websocket,omitzero"`
+	Filter    Filter         `yaml:"filter,omitempty" json:"filter,omitzero"`
+}
+
+// Filter configures the module's CIDR and host filters.
+type Filter struct {
+	AllowCIDRs []netip.Prefix `yaml:"allow_cidrs,omitempty" json:"allow_cidrs,omitempty"`
+	DenyCIDRs  []netip.Prefix `yaml:"deny_cidrs,omitempty" json:"deny_cidrs,omitempty"`
+	// Host entries are anchored, case-insensitive regexps.
+	AllowHosts []Regexp `yaml:"allow_hosts,omitempty" json:"allow_hosts,omitempty"`
+	DenyHosts  []Regexp `yaml:"deny_hosts,omitempty" json:"deny_hosts,omitempty"`
+}
+
+func (s Filter) empty() bool {
+	return len(s.AllowCIDRs) == 0 && len(s.DenyCIDRs) == 0 && len(s.AllowHosts) == 0 && len(s.DenyHosts) == 0
+}
+
+// Rules returns the filter that the handler passes to the prober, or nil without lists.
+func (s Filter) Rules() filter.Filter {
+	// gRPC adds its custom dialer only for a non-nil filter, so modules without lists keep proxy support.
+	if s.empty() {
+		return nil
+	}
+	return filter.Rules{
+		AllowCIDRs: s.AllowCIDRs,
+		DenyCIDRs:  s.DenyCIDRs,
+		AllowHosts: regexps(s.AllowHosts),
+		DenyHosts:  regexps(s.DenyHosts),
+	}
+}
+
+func regexps(rs []Regexp) []*regexp.Regexp {
+	out := make([]*regexp.Regexp, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.Regexp)
+	}
+	return out
 }
 
 type HTTPProbe struct {
@@ -430,12 +469,95 @@ func (s *Config) UnmarshalYAML(unmarshal func(any) error) error {
 	return nil
 }
 
+// filterYAML is the raw form of Filter. Pointers catch null list items, which yaml.v3 drops.
+type filterYAML struct {
+	AllowCIDRs []*string `yaml:"allow_cidrs"`
+	DenyCIDRs  []*string `yaml:"deny_cidrs"`
+	AllowHosts []*string `yaml:"allow_hosts"`
+	DenyHosts  []*string `yaml:"deny_hosts"`
+}
+
 // UnmarshalYAML implements the yaml.Unmarshaler interface.
+func (s *Filter) UnmarshalYAML(unmarshal func(any) error) error {
+	var raw filterYAML
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	var err error
+	if s.AllowCIDRs, err = parseCIDRs("allow_cidrs", raw.AllowCIDRs); err != nil {
+		return err
+	}
+	if s.DenyCIDRs, err = parseCIDRs("deny_cidrs", raw.DenyCIDRs); err != nil {
+		return err
+	}
+	if s.AllowHosts, err = parseHosts("allow_hosts", raw.AllowHosts); err != nil {
+		return err
+	}
+	s.DenyHosts, err = parseHosts("deny_hosts", raw.DenyHosts)
+	return err
+}
+
+// parseCIDRs rejects bare IPs and host bits, because netip.Prefix.Contains ignores host bits.
+func parseCIDRs(field string, ss []*string) ([]netip.Prefix, error) {
+	// TODO(electron0zero): define a proper validate interface for the filter config instead of doing validation here.
+	var ps []netip.Prefix
+	for _, sp := range ss {
+		if sp == nil {
+			return nil, fmt.Errorf("%s: empty entry", field)
+		}
+		s := *sp
+		// ParseAddr reads "fe80::%lo0/10" as an address with zone "lo0/10".
+		if strings.Contains(s, "%") {
+			return nil, fmt.Errorf("%s: %q has an IPv6 zone, remove it", field, s)
+		}
+		if addr, err := netip.ParseAddr(s); err == nil {
+			return nil, fmt.Errorf("%s: %q is not a CIDR, write %q", field, s, netip.PrefixFrom(addr, addr.BitLen()).String())
+		}
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", field, err)
+		}
+		// The filter unmaps addresses, so a mapped prefix would never match.
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			return nil, fmt.Errorf("%s: %q is an IPv4-mapped prefix, write %q", field, s, netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked().String())
+		}
+		if p != p.Masked() {
+			return nil, fmt.Errorf("%s: %q has host bits set, write %q or %q", field, s, p.Masked().String(), netip.PrefixFrom(p.Addr(), p.Addr().BitLen()).String())
+		}
+		ps = append(ps, p)
+	}
+	return ps, nil
+}
+
+// parseHosts anchors each entry, so "example.com" does not match "example.com.evil.net".
+func parseHosts(field string, ss []*string) ([]Regexp, error) {
+	// TODO(electron0zero): define a proper validate interface for the filter config instead of doing validation here.
+	var rs []Regexp
+	for _, sp := range ss {
+		if sp == nil || *sp == "" {
+			return nil, fmt.Errorf("%s: empty entry", field)
+		}
+		// An entry such as "foo)|(bar" would close the group below and drop the anchors.
+		if _, err := regexp.Compile(*sp); err != nil {
+			return nil, fmt.Errorf("%s: %q: %w", field, *sp, err)
+		}
+		re, err := regexp.Compile("^(?i:" + *sp + ")$")
+		if err != nil {
+			return nil, fmt.Errorf("%s: %q: %w", field, *sp, err)
+		}
+		rs = append(rs, Regexp{Regexp: re, original: *sp})
+	}
+	return rs, nil
+}
+
 func (s *Module) UnmarshalYAML(unmarshal func(any) error) error {
 	*s = DefaultModule
 	type plain Module
 	if err := unmarshal((*plain)(s)); err != nil {
 		return err
+	}
+	if s.Prober == "unix" && !s.Filter.empty() {
+		return errors.New("filter is not supported by the unix prober")
 	}
 	switch s.Prober {
 	case "http", "tcp", "icmp", "dns", "grpc", "unix", "websocket":

@@ -21,18 +21,25 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/promslog"
+
+	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 // Check if expected results are in the registry
@@ -438,4 +445,196 @@ func checkAbsentMetrics(absent []string, mfs []*dto.MetricFamily, t *testing.T) 
 			t.Fatalf("metric %s was found but should be absent", name)
 		}
 	}
+}
+
+type filterCtxKey struct{}
+
+// noChecks allows everything. Test filters embed it and override the checks they use.
+type noChecks struct{}
+
+func (noChecks) Target(context.Context, string) error       { return nil }
+func (noChecks) Dial(context.Context, netip.AddrPort) error { return nil }
+
+// portFilter rejects connections to one port and records every dial it sees.
+type portFilter struct {
+	noChecks
+	port uint16
+
+	mu    sync.Mutex
+	dials []netip.AddrPort
+	// noCtx are the ports of dials that did not get the probe context.
+	noCtx []uint16
+}
+
+func (f *portFilter) Dial(ctx context.Context, addr netip.AddrPort) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dials = append(f.dials, addr)
+	if ctx.Value(filterCtxKey{}) == nil {
+		f.noCtx = append(f.noCtx, addr.Port())
+	}
+	if addr.Port() == f.port {
+		return errors.New("port denied")
+	}
+	return nil
+}
+
+func (f *portFilter) dialedPorts() map[uint16]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ports := map[uint16]bool{}
+	for _, d := range f.dials {
+		ports[d.Port()] = true
+	}
+	return ports
+}
+
+func urlPort(t *testing.T, rawURL string) uint16 {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return netip.MustParseAddrPort(u.Host).Port()
+}
+
+func addrPort(addr string) uint16 {
+	return netip.MustParseAddrPort(addr).Port()
+}
+
+func serveTCP(t *testing.T, handle func(net.Conn)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if handle != nil {
+				handle(c)
+			}
+			c.Close()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// filterProbe is one probe against a local server, and the ports a filter must see.
+type filterProbe struct {
+	probe  ProbeFn
+	target string
+	module config.Module
+	// ports are the server ports the probe connects to. The last one is denied in the deny run.
+	ports []uint16
+	// notDialed are ports the probe must not connect to, such as a target behind a proxy.
+	notDialed []uint16
+}
+
+var loopbackDeny = config.Filter{DenyCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
+
+// checkFilterDials runs p with a filter that allows all, one that denies its last port, and a module filter.
+func checkFilterDials(t *testing.T, p filterProbe) {
+	t.Helper()
+	for _, mode := range []string{"allow", "deny", "config"} {
+		f := &portFilter{}
+		var pf filter.Filter = f
+		switch mode {
+		case "deny":
+			f.port = p.ports[len(p.ports)-1]
+		case "config":
+			// The handler passes the module filter.
+			pf = loopbackDeny.Rules()
+		}
+		registry := prometheus.NewRegistry()
+		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), filterCtxKey{}, true), 5*time.Second)
+		ok := p.probe(ctx, p.target, p.module, registry, promslog.NewNopLogger(), pf)
+		cancel()
+
+		if ok != (mode == "allow") {
+			t.Fatalf("%s: probe success = %v", mode, ok)
+		}
+		mfs, err := registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 1.0
+		if mode == "allow" {
+			want = 0
+		}
+		if v, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": p.module.Prober}); !found || v != want {
+			t.Fatalf("%s: probe_failed_due_to_filter = %v (found=%v), want %v", mode, v, found, want)
+		}
+		if mode == "config" {
+			continue
+		}
+		dialed := f.dialedPorts()
+		for _, port := range p.ports {
+			if !dialed[port] {
+				t.Fatalf("%s: filter did not see a dial to port %d, saw %v", mode, port, f.dials)
+			}
+		}
+		for _, port := range p.notDialed {
+			if dialed[port] {
+				t.Fatalf("%s: filter saw a dial to port %d, want only %v", mode, port, p.ports)
+			}
+		}
+		if len(f.noCtx) > 0 {
+			t.Fatalf("%s: dials to ports %v did not get the probe context", mode, f.noCtx)
+		}
+	}
+}
+
+// dialRecorder rejects every dial and records it, so a test needs no server.
+type dialRecorder struct {
+	noChecks
+	dials *[]netip.AddrPort
+}
+
+func (f dialRecorder) Dial(_ context.Context, addr netip.AddrPort) error {
+	*f.dials = append(*f.dials, addr)
+	return errors.New("denied")
+}
+
+func TestDialQUIC(t *testing.T) {
+	ips, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip", "localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		host string
+		want netip.AddrPort
+	}{
+		// The default http3 dial prefers IPv4 for a host with both families.
+		{host: "localhost", want: netip.MustParseAddrPort("127.0.0.1:443")},
+		{host: "::1", want: netip.MustParseAddrPort("[::1]:443")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.host, func(t *testing.T) {
+			var dials []netip.AddrPort
+			if _, err := dialQUIC(context.Background(), dialRecorder{dials: &dials}, net.JoinHostPort(tc.host, "443"), nil, nil); err == nil {
+				t.Fatal("dialQUIC succeeded past a rejecting filter")
+			}
+			if len(dials) != 1 || dials[0] != tc.want {
+				t.Fatalf("dials = %v, want [%v] (localhost resolves to %v)", dials, tc.want, ips)
+			}
+		})
+	}
+}
+
+func TestWithRejectGauge(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	if f := withRejectGauge(registry, nil, "tcp"); f != nil {
+		t.Fatalf("withRejectGauge = %v, want nil", f)
+	}
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without a filter the probe output must not change.
+	checkAbsentMetrics([]string{"probe_failed_due_to_filter"}, mfs, t)
 }

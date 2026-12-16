@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 type GRPCHealthCheck interface {
@@ -78,7 +79,8 @@ func (c *gRPCHealthCheckClient) Check(ctx context.Context, service string, md me
 	return false, returnStatus.Code(), nil, "", err
 }
 
-func ProbeGRPC(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) (success bool) {
+func ProbeGRPC(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) (success bool) {
+	f = withRejectGauge(registry, f, "grpc")
 	var (
 		durationGaugeVec = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "probe_grpc_duration_seconds",
@@ -140,6 +142,12 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 	if err != nil {
 		targetHost = targetURL.Host
 	}
+	if f != nil {
+		if err := f.Target(ctx, targetHost); err != nil {
+			logger.Error("Target rejected by filter", "err", err)
+			return false
+		}
+	}
 
 	md := module.GRPC.Metadata
 
@@ -184,6 +192,12 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 		}
 	}
 
+	// A custom dialer turns off gRPC's proxy support, so add one only when filters need it.
+	if f != nil {
+		opts = append(opts, grpc.WithContextDialer(func(dialCtx context.Context, addr string) (net.Conn, error) {
+			return filter.Dialer(ctx, f).DialContext(dialCtx, "tcp", addr)
+		}))
+	}
 	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		logger.Error("did not connect", "err", err)
@@ -210,7 +224,7 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 			probeSSLEarliestCertExpiryGauge.Set(float64(getEarliestCertExpiry(&tlsInfo.State).Unix()))
 			probeTLSVersion.WithLabelValues(getTLSVersion(&tlsInfo.State)).Set(1)
 			probeSSLLastInformation.WithLabelValues(getFingerprint(&tlsInfo.State), getSubject(&tlsInfo.State), getIssuer(&tlsInfo.State), getDNSNames(&tlsInfo.State), getSerialNumber(&tlsInfo.State)).Set(1)
-			checkCRL(ctx, &tlsInfo.State, module.GRPC.CheckRevoked, nil, registry, logger)
+			checkCRL(ctx, &tlsInfo.State, module.GRPC.CheckRevoked, nil, registry, logger, f)
 		} else {
 			isSSLGauge.Set(float64(0))
 		}

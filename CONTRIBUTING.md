@@ -75,8 +75,8 @@ blackbox_exporter uses [Go modules](https://golang.org/cmd/go/#hdr-Modules__modu
 ## Design principles and guidelines
 
 * One `/probe` request runs one probe with one attempt against one target. There are no retries, no DNS cache and no state kept between probes, by design. DNS caching is the host resolver's job.
-* HTTP probes behave like `curl --resolve`: dial the resolved IP and keep the hostname in the Host header and SNI. When behaviour is unclear, match curl for HTTP and dig for DNS.
-* Response checks stay fast and simple. Content analysis, network policy enforcement and protocols that a dedicated exporter already covers are out of scope.
+* HTTP probes behave like `curl --resolve`: dial the resolved IP and keep the hostname in the Host header and SNI. When behavior is unclear, match curl for HTTP and dig for DNS.
+* Response checks stay fast and simple. Content analysis and protocols that a dedicated exporter already covers are out of scope.
 * HTTP client, auth and TLS settings come from `prometheus/common`. New auth schemes or client options go there first.
 * TLS follows Go `crypto/tls` defaults. Removed or insecure options are not brought back.
 * Use the standard library or existing dependencies, not deprecated or experimental packages. Do not implement protocols or auth by hand, and do not add deprecated or non-standard protocols.

@@ -54,7 +54,7 @@ func TestTCPConnection(t *testing.T) {
 	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), config.Module{TCP: config.TCPProbe{IPProtocolFallback: true}}, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, ln.Addr().String(), config.Module{TCP: config.TCPProbe{IPProtocolFallback: true}}, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	<-ch
@@ -65,7 +65,7 @@ func TestTCPConnectionFails(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if ProbeTCP(testCTX, ":0", config.Module{TCP: config.TCPProbe{}}, registry, promslog.NewNopLogger()) {
+	if ProbeTCP(testCTX, ":0", config.Module{TCP: config.TCPProbe{}}, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module succeeded, expected failure.")
 	}
 }
@@ -156,7 +156,7 @@ func TestTCPConnectionWithTLS(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	go serverFunc()
 	// Test name-verification failure (IP without IPs in cert's SAN).
-	if ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module succeeded, expected failure.")
 	}
 	<-ch
@@ -165,7 +165,7 @@ func TestTCPConnectionWithTLS(t *testing.T) {
 	go serverFunc()
 	// Test name-verification with name from target.
 	target := net.JoinHostPort("localhost", listenPort)
-	if !ProbeTCP(testCTX, target, module, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, target, module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	<-ch
@@ -174,7 +174,7 @@ func TestTCPConnectionWithTLS(t *testing.T) {
 	go serverFunc()
 	// Test name-verification against name from tls_config.
 	module.TCP.TLSConfig.ServerName = "localhost"
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	<-ch
@@ -313,7 +313,7 @@ func TestTCPConnectionWithTLSAndVerifiedCertificateChain(t *testing.T) {
 	go serverFunc()
 	// Test name-verification with name from target.
 	target := net.JoinHostPort("localhost", listenPort)
-	if !ProbeTCP(testCTX, target, module, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, target, module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	<-ch
@@ -438,7 +438,7 @@ func TestTCPConnectionQueryResponseStartTLS(t *testing.T) {
 
 	// Do the client side of this test.
 	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	<-ch
@@ -517,7 +517,7 @@ func TestTCPConnectionWithTLSAndCRL(t *testing.T) {
 	}
 
 	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, logger) {
+	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, logger, nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	<-ch
@@ -583,7 +583,7 @@ func TestTCPConnectionQueryResponseStartTLSAndCRL(t *testing.T) {
 	}()
 
 	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	<-ch
@@ -633,7 +633,7 @@ func TestTCPConnectionQueryResponseIRC(t *testing.T) {
 		ch <- struct{}{}
 	}()
 	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	<-ch
@@ -652,7 +652,7 @@ func TestTCPConnectionQueryResponseIRC(t *testing.T) {
 		ch <- struct{}{}
 	}()
 	registry = prometheus.NewRegistry()
-	if ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module succeeded, expected failure.")
 	}
 	mfs, err := registry.Gather()
@@ -712,7 +712,7 @@ func TestTCPConnectionQueryResponseMatching(t *testing.T) {
 		ch <- version
 	}()
 	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	if got, want := <-ch, "OpenSSH_6.9p1"; got != want {
@@ -766,7 +766,7 @@ func TestTCPConnectionQueryResponseByteMode(t *testing.T) {
 		conn.Close()
 	}()
 	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module failed, expected success.")
 	}
 	mfs, err := registry.Gather()
@@ -810,7 +810,7 @@ func TestTCPConnectionQueryResponseByteModeFail(t *testing.T) {
 		conn.Close()
 	}()
 	registry := prometheus.NewRegistry()
-	if ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+	if ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module succeeded, expected failure.")
 	}
 	mfs, err := registry.Gather()
@@ -859,7 +859,7 @@ func TestTCPConnectionProtocol(t *testing.T) {
 	}
 
 	registry := prometheus.NewRegistry()
-	result := ProbeTCP(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger())
+	result := ProbeTCP(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger(), nil)
 	if !result {
 		t.Fatalf("TCP protocol: \"tcp\", prefer: \"ip4\" connection test failed, expected success.")
 	}
@@ -880,7 +880,7 @@ func TestTCPConnectionProtocol(t *testing.T) {
 	}
 
 	registry = prometheus.NewRegistry()
-	result = ProbeTCP(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger())
+	result = ProbeTCP(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger(), nil)
 	if !result {
 		t.Fatalf("TCP protocol: \"tcp\", prefer: \"ip6\" connection test failed, expected success.")
 	}
@@ -899,7 +899,7 @@ func TestTCPConnectionProtocol(t *testing.T) {
 	}
 
 	registry = prometheus.NewRegistry()
-	result = ProbeTCP(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger())
+	result = ProbeTCP(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger(), nil)
 	if !result {
 		t.Fatalf("TCP protocol: \"tcp\" connection test failed, expected success.")
 	}
@@ -939,7 +939,7 @@ func TestPrometheusTimeoutTCP(t *testing.T) {
 				Expect: config.MustNewRegexp("SSH-2.0-(OpenSSH_6.9p1) Debian-2"),
 			},
 		},
-	}}, registry, promslog.NewNopLogger()) {
+	}}, registry, promslog.NewNopLogger(), nil) {
 		t.Fatalf("TCP module succeeded, expected timeout failure.")
 	}
 	<-ch
@@ -977,4 +977,33 @@ func TestProbeExpectInfo(t *testing.T) {
 		},
 	}
 	checkRegistryLabels(expectedLabels, mfs, t)
+}
+
+func TestTCPFilter(t *testing.T) {
+	t.Run("plain", func(t *testing.T) {
+		addr := serveTCP(t, nil)
+		checkFilterDials(t, filterProbe{
+			probe:  ProbeTCP,
+			target: addr,
+			module: config.Module{Prober: "tcp", TCP: config.TCPProbe{IPProtocol: "ip4"}},
+			ports:  []uint16{addrPort(addr)},
+		})
+	})
+	t.Run("tls", func(t *testing.T) {
+		tlsServerConfig, err := generateTLSConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := serveTCP(t, func(c net.Conn) { _ = tls.Server(c, tlsServerConfig).Handshake() })
+		checkFilterDials(t, filterProbe{
+			probe:  ProbeTCP,
+			target: addr,
+			module: config.Module{Prober: "tcp", TCP: config.TCPProbe{
+				IPProtocol: "ip4",
+				TLS:        true,
+				TLSConfig:  pconfig.TLSConfig{InsecureSkipVerify: true},
+			}},
+			ports: []uint16{addrPort(addr)},
+		})
+	})
 }
