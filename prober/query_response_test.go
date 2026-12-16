@@ -16,6 +16,7 @@ package prober
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"log/slog"
 	"testing"
 
@@ -71,7 +72,14 @@ func TestReadUntilRegexpMatchNoNewline(t *testing.T) {
 	if match == nil {
 		t.Fatal("expected match")
 	}
-	if string(line) != input {
-		t.Fatalf("got line %q, want %q", line, input)
+	if string(line) != "SSH-2.0-" {
+		t.Fatalf("got line %q, want %q", line, "SSH-2.0-")
+	}
+	rest, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rest) != "OpenSSH_6.9p1" {
+		t.Fatalf("got tail %q, want %q", rest, "OpenSSH_6.9p1")
 	}
 }

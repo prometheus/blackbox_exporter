@@ -47,60 +47,65 @@ func probeExpectInfo(registry *prometheus.Registry, qr *config.QueryResponse, by
 	metric.WithLabelValues(values...).Set(1)
 }
 
+// bufferedReader limits a query_response read at bufio.MaxScanTokenSize (64KiB).
+// ReadSlice and Peek stop when the buffer is full instead of retaining the rest of the reply.
+func bufferedReader(r io.Reader) *bufio.Reader {
+	return bufio.NewReaderSize(r, bufio.MaxScanTokenSize)
+}
+
 // readLineUntilRegexpMatch reads newline-delimited lines until one matches re.
 func readLineUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, logger *slog.Logger) ([]byte, []int, error) {
 	for {
-		line, err := reader.ReadBytes('\n')
+		// ReadSlice returns ErrBufferFull once the 64KiB buffer has no newline.
+		// ReadBytes would continue and assemble the remainder of the line.
+		line, err := reader.ReadSlice('\n')
+		// A non-EOF error means the delimiter never arrived. Matching the bytes
+		// received so far would accept a truncated reply when the peer stalls.
+		if err != nil && err != io.EOF {
+			return nil, nil, err
+		}
 		if len(line) > 0 {
 			line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})
-			if len(line) > bufio.MaxScanTokenSize {
-				return line, nil, fmt.Errorf("read line exceeds %d bytes", bufio.MaxScanTokenSize)
-			}
 			logger.Debug("Read line", "line", string(line))
 			if match := re.FindSubmatchIndex(line); match != nil {
 				return line, match, nil
 			}
 		}
-		if err != nil {
-			if err == io.EOF {
-				return nil, nil, nil
-			}
-			return nil, nil, err
+		if err == io.EOF {
+			return nil, nil, nil
 		}
 	}
 }
 
-// readUntilRegexpMatch reads from reader until re matches, without requiring a
-// trailing newline. It is intended for banner-style responses only.
+// readUntilRegexpMatch reads until re matches, without requiring a trailing newline.
+// Bytes after the match stay buffered for the next query_response step.
 func readUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, _ *slog.Logger) ([]byte, []int, error) {
-	var buf []byte
-	chunk := make([]byte, 256)
 	for {
-		if len(buf) > 0 {
-			if match := re.FindSubmatchIndex(buf); match != nil {
-				return buf, match, nil
-			}
-		}
-		n, err := reader.Read(chunk)
-		if n > 0 {
-			buf = append(buf, chunk[:n]...)
-			if len(buf) > bufio.MaxScanTokenSize {
-				return buf, nil, fmt.Errorf("read exceeds %d bytes", bufio.MaxScanTokenSize)
+		if got := reader.Buffered(); got > 0 {
+			buf, err := reader.Peek(got)
+			if err != nil {
+				return nil, nil, err
 			}
 			if match := re.FindSubmatchIndex(buf); match != nil {
-				return buf, match, nil
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				if len(buf) > 0 {
-					if match := re.FindSubmatchIndex(buf); match != nil {
-						return buf, match, nil
+				end := match[1]
+				// Copy before Discard: Peek's slice is invalid after the next read.
+				line := bytes.Clone(buf[:end])
+				if end > 0 {
+					if _, err := reader.Discard(end); err != nil {
+						return nil, nil, err
 					}
 				}
-				return buf, nil, nil
+				return line, match, nil
 			}
-			return buf, nil, err
+			if got >= reader.Size() {
+				return nil, nil, bufio.ErrBufferFull
+			}
+		}
+		if _, err := reader.Peek(reader.Buffered() + 1); err != nil {
+			if err == io.EOF {
+				return nil, nil, nil
+			}
+			return nil, nil, err
 		}
 	}
 }
@@ -174,7 +179,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 		checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
 	}
 
-	reader := bufio.NewReader(conn)
+	reader := bufferedReader(conn)
 	for i, qr := range queryResponses {
 		logger.Debug("Processing query response entry", "entry_number", i)
 		send := qr.Send
@@ -255,7 +260,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 			}
 			logger.Debug("TLS Handshake (client) succeeded.")
 			conn = net.Conn(tlsConn)
-			reader = bufio.NewReader(conn)
+			reader = bufferedReader(conn)
 
 			// Get certificate expiry.
 			state := tlsConn.ConnectionState()
