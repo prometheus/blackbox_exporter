@@ -667,140 +667,95 @@ func TestTCPConnectionQueryResponseIRC(t *testing.T) {
 }
 
 func TestTCPConnectionQueryResponseMatching(t *testing.T) {
-	ln, err := net.Listen("tcp", "localhost:0")
-	if err != nil {
-		t.Fatalf("Error listening on socket: %s", err)
-	}
-	defer ln.Close()
-
-	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	time.Sleep(time.Millisecond * 100)
-	module := config.Module{
-		TCP: config.TCPProbe{
-			IPProtocolFallback: true,
-			QueryResponse: []config.QueryResponse{
-				{
-					Expect: config.MustNewRegexp("^SSH-2.0-([^ -]+)(?: (.*))?$"),
-					Send:   "CONFIRM ${1}",
-					Labels: []config.Label{
-						{
-							Name:  "ssh_version",
-							Value: "${1}",
-						},
-						{
-							Name:  "ssh_comments",
-							Value: "${2}",
-						},
-					},
-				},
+	tests := []struct {
+		name     string
+		skipLine bool
+		banner   string
+		labels   []config.Label
+		want     map[string]string
+	}{
+		{
+			name:   "newline",
+			banner: "SSH-2.0-OpenSSH_6.9p1 Debian-2\n",
+			labels: []config.Label{
+				{Name: "ssh_version", Value: "${1}"},
+				{Name: "ssh_comments", Value: "${2}"},
+			},
+			want: map[string]string{
+				"ssh_version":  "OpenSSH_6.9p1",
+				"ssh_comments": "Debian-2",
+			},
+		},
+		{
+			name:     "no newline",
+			skipLine: true,
+			banner:   "SSH-2.0-OpenSSH_6.9p1 Debian-2",
+			labels: []config.Label{
+				{Name: "ssh_version", Value: "${1}"},
+			},
+			want: map[string]string{
+				"ssh_version": "OpenSSH_6.9p1",
 			},
 		},
 	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "localhost:0")
+			if err != nil {
+				t.Fatalf("Error listening on socket: %s", err)
+			}
+			defer ln.Close()
 
-	ch := make(chan string)
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			panic(fmt.Sprintf("Error accepting on socket: %s", err))
-		}
-		conn.SetDeadline(time.Now().Add(1 * time.Second))
-		fmt.Fprintf(conn, "SSH-2.0-OpenSSH_6.9p1 Debian-2\n")
-		var version string
-		fmt.Fscanf(conn, "CONFIRM %s", &version)
-		conn.Close()
-		ch <- version
-	}()
-	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
-		t.Fatalf("TCP module failed, expected success.")
-	}
-	if got, want := <-ch, "OpenSSH_6.9p1"; got != want {
-		t.Fatalf("Read unexpected version: got %q, want %q", got, want)
-	}
-	mfs, err := registry.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectedResults := map[string]float64{
-		"probe_failed_due_to_regex": 0,
-	}
-	checkRegistryResults(expectedResults, mfs, t)
-	// Check labels
-	expectedLabels := map[string]map[string]string{
-		"probe_expect_info": {
-			"ssh_version":  "OpenSSH_6.9p1",
-			"ssh_comments": "Debian-2",
-		},
-	}
-	checkRegistryLabels(expectedLabels, mfs, t)
-}
+			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
 
-func TestTCPConnectionQueryResponseNoNewline(t *testing.T) {
-	ln, err := net.Listen("tcp", "localhost:0")
-	if err != nil {
-		t.Fatalf("Error listening on socket: %s", err)
-	}
-	defer ln.Close()
-
-	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	module := config.Module{
-		TCP: config.TCPProbe{
-			IPProtocolFallback: true,
-			QueryResponse: []config.QueryResponse{
-				{
-					Expect:              config.MustNewRegexp("^SSH-2.0-([^ -]+)(?: (.*))?$"),
-					SkipNewlineOnExpect: true,
-					Send:                "CONFIRM ${1}",
-					Labels: []config.Label{
+			module := config.Module{
+				TCP: config.TCPProbe{
+					IPProtocolFallback: true,
+					QueryResponse: []config.QueryResponse{
 						{
-							Name:  "ssh_version",
-							Value: "${1}",
+							Expect:              config.MustNewRegexp("^SSH-2.0-([^ -]+)(?: (.*))?$"),
+							SkipNewlineOnExpect: test.skipLine,
+							Send:                "CONFIRM ${1}",
+							Labels:              test.labels,
 						},
 					},
 				},
-			},
-		},
-	}
+			}
 
-	ch := make(chan string)
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			close(ch)
-			return
-		}
-		conn.SetDeadline(time.Now().Add(1 * time.Second))
-		// Send SSH banner without any line terminator.
-		conn.Write([]byte("SSH-2.0-OpenSSH_6.9p1 Debian-2"))
-		var version string
-		fmt.Fscanf(conn, "CONFIRM %s", &version)
-		conn.Close()
-		ch <- version
-	}()
-	registry := prometheus.NewRegistry()
-	if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
-		t.Fatalf("TCP module failed, expected success.")
+			ch := make(chan string)
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					close(ch)
+					return
+				}
+				conn.SetDeadline(time.Now().Add(1 * time.Second))
+				conn.Write([]byte(test.banner))
+				var version string
+				fmt.Fscanf(conn, "CONFIRM %s", &version)
+				conn.Close()
+				ch <- version
+			}()
+			registry := prometheus.NewRegistry()
+			if !ProbeTCP(testCTX, ln.Addr().String(), module, registry, promslog.NewNopLogger()) {
+				t.Fatalf("TCP module failed, expected success.")
+			}
+			if got, want := <-ch, "OpenSSH_6.9p1"; got != want {
+				t.Fatalf("Read unexpected version: got %q, want %q", got, want)
+			}
+			mfs, err := registry.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkRegistryResults(map[string]float64{
+				"probe_failed_due_to_regex": 0,
+			}, mfs, t)
+			checkRegistryLabels(map[string]map[string]string{
+				"probe_expect_info": test.want,
+			}, mfs, t)
+		})
 	}
-	if got, want := <-ch, "OpenSSH_6.9p1"; got != want {
-		t.Fatalf("Read unexpected version: got %q, want %q", got, want)
-	}
-	mfs, err := registry.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectedResults := map[string]float64{
-		"probe_failed_due_to_regex": 0,
-	}
-	checkRegistryResults(expectedResults, mfs, t)
-	expectedLabels := map[string]map[string]string{
-		"probe_expect_info": {
-			"ssh_version": "OpenSSH_6.9p1",
-		},
-	}
-	checkRegistryLabels(expectedLabels, mfs, t)
 }
 
 func TestTCPConnectionQueryResponseByteMode(t *testing.T) {
