@@ -44,6 +44,8 @@ type probeCase struct {
 	target     string
 	// YAML of the prober's section.
 	module string
+	// YAML of the module's filter section.
+	filter string
 	want   float64
 	// Proves the case passed or failed for the intended reason.
 	wantLog string
@@ -72,7 +74,15 @@ func moduleConfig(cases []probeCase) ([]byte, error) {
 		if err := yaml.Unmarshal([]byte(c.module), &section); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		modules[name] = map[string]any{"prober": c.prober, "timeout": "5s", c.prober: section}
+		module := map[string]any{"prober": c.prober, "timeout": "5s", c.prober: section}
+		if c.filter != "" {
+			filter := map[string]any{}
+			if err := yaml.Unmarshal([]byte(c.filter), &filter); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			module["filter"] = filter
+		}
+		modules[name] = module
 	}
 	return yaml.Marshal(map[string]any{"modules": modules})
 }

@@ -13,6 +13,7 @@ Generic placeholders are defined as follows:
 * `<string>`: a regular string
 * `<secret>`: a regular string that is a secret, such as a password
 * `<regex>`: a regular expression
+* `<cidr>`: an IP address range in CIDR notation, such as `10.0.0.0/8` or `::1/128`
 
 The other placeholders are specified separately.
 
@@ -70,7 +71,72 @@ then a single address is selected to test, using the following logic:
   [ unix: <unix_probe> ]
   [ websocket: <websocket_probe> ]
 
+  # Rejects probe targets by host, and connections by destination address.
+  # A unix module with a filter fails to load.
+  [ filter: <filter> ]
+
 ```
+
+### `<filter>`
+
+```yml
+
+  # Addresses the probe may connect to. Checked on every connection the probe
+  # opens, including redirects, proxies, OAuth2 token requests and CRL fetches.
+  # Name lookups to the system resolver are not checked.
+  # If empty, every address not denied is allowed.
+  allow_cidrs:
+    [ - <cidr>, ... ]
+
+  # Addresses the probe must not connect to. Takes precedence over allow_cidrs.
+  deny_cidrs:
+    [ - <cidr>, ... ]
+
+  # Target hosts the probe may use. Each entry is a regular expression that must
+  # match the whole host, case-insensitive. Checked on the target, on an http
+  # Host header and on a tcp TLS server name, which the hostname URL parameter
+  # sets. Not checked on redirects. If empty, every host not denied is allowed.
+  allow_hosts:
+    [ - <regex>, ... ]
+
+  # Target hosts the probe must not use. Takes precedence over allow_hosts.
+  deny_hosts:
+    [ - <regex>, ... ]
+
+```
+
+A module with a filter:
+
+```yml
+modules:
+  http_public_only:
+    prober: http
+    filter:
+      deny_cidrs:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 64:ff9b::/96
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+      allow_hosts: ['(.*\.)?example\.com']
+```
+
+* A rejection sets `probe_failed_due_to_filter{prober="<prober>"}` to 1 and fails the probe. Most probers dial 1 resolved address. A `grpc` probe resolves the target itself, so it can try the next address.
+* A rejected CRL fetch sets `probe_failed_due_to_filter` to 1, but does not fail the probe. It sets `probe_ssl_crl_available` to 0, as any other failed CRL fetch does.
+* With no rejection, `probe_failed_due_to_filter` is 0. A module without a filter does not export it.
+* With CIDR lists set, `0.0.0.0` and `::` are rejected. Write a single address as `/32` or `/128`, and IPv4 ranges in IPv4 form, such as `127.0.0.0/8`.
+* NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses do not match IPv4 ranges. Deny these prefixes if your network routes them.
+* A `.` in a host entry matches any character, so write `example\.com`. `.*\.example\.com` does not match `example.com`, so write `(.*\.)?example\.com` for both. A host entry matches an IP address target as text, such as `127\.0\.0\.1`.
+* The host check is not a security boundary, because a redirect or another name for the same address escapes it. Use CIDR lists to keep probes away from addresses.
+* With a proxy, the address check sees the proxy address, not the target address.
+* Without proxy settings in the module, a filter makes `grpc` probes ignore the proxy environment variables. The CRL fetches of `tcp` and `grpc` modules with a filter also ignore them.
+* The unix prober does not support `filter`, so a unix module with a `filter` fails to load.
 
 ### `<http_probe>`
 ```yml

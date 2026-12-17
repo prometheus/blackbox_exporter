@@ -26,6 +26,7 @@ import (
 	pconfig "github.com/prometheus/common/config"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 func probeExpectInfo(registry *prometheus.Registry, qr *config.QueryResponse, bytes []byte, match []int) {
@@ -46,7 +47,7 @@ func probeExpectInfo(registry *prometheus.Registry, qr *config.QueryResponse, by
 	metric.WithLabelValues(values...).Set(1)
 }
 
-func probeQueryResponses(ctx context.Context, target string, conn net.Conn, module config.Module, proberName string, registry *prometheus.Registry, logger *slog.Logger) bool {
+func probeQueryResponses(ctx context.Context, target string, conn net.Conn, module config.Module, proberName string, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) bool {
 	probeSSLEarliestCertExpiry := prometheus.NewGauge(sslEarliestCertExpiryGaugeOpts)
 	probeSSLLastChainExpiryTimestampSeconds := prometheus.NewGauge(sslChainExpiryInTimeStampGaugeOpts)
 	probeSSLLastInformation := prometheus.NewGaugeVec(
@@ -112,7 +113,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 		probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(&state)).Set(1)
 		probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(&state).Unix()))
 		probeSSLLastInformation.WithLabelValues(getFingerprint(&state), getSubject(&state), getIssuer(&state), getDNSNames(&state), getSerialNumber(&state)).Set(1)
-		checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
+		checkCRL(ctx, &state, checkRevoked, nil, registry, logger, f)
 	}
 
 	scanner := bufio.NewScanner(conn)
@@ -212,7 +213,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 			probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(&state)).Set(1)
 			probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(&state).Unix()))
 			probeSSLLastInformation.WithLabelValues(getFingerprint(&state), getSubject(&state), getIssuer(&state), getDNSNames(&state), getSerialNumber(&state)).Set(1)
-			checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
+			checkCRL(ctx, &state, checkRevoked, nil, registry, logger, f)
 		}
 	}
 	return true

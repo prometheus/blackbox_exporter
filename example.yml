@@ -148,6 +148,38 @@ modules:
   tcp_connect_example:
     prober: tcp
     timeout: 5s
+  http_public_only:
+    prober: http
+    timeout: 5s
+    filter:
+      deny_cidrs:
+        - 0.0.0.0/8
+        - 127.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.0.0/16
+        - 64:ff9b::/96
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  tcp_internal_only:
+    prober: tcp
+    timeout: 5s
+    filter:
+      allow_cidrs:
+        - 10.0.0.0/8
+      deny_cidrs:
+        - 10.0.0.1/32
+  http_example_hosts_only:
+    prober: http
+    timeout: 5s
+    filter:
+      allow_hosts:
+        - '(.*\.)?example\.com'
+      deny_hosts:
+        - 'admin\.example\.com'
   imap_starttls:
     prober: tcp
     timeout: 5s

@@ -1,0 +1,5 @@
+modules:
+  filter_test:
+    prober: http
+    filter:
+      deny_cidrs: [10.0.0.5]

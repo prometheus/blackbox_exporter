@@ -29,12 +29,17 @@ import (
 	promconfig "github.com/prometheus/common/config"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
-func ProbeWebsocket(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) (success bool) {
+func ProbeWebsocket(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) (success bool) {
+	f = withRejectGauge(registry, f, "websocket")
 	targetURL, err := url.Parse(target)
 	if err != nil {
 		logger.Error("Could not parse target URL", "err", err)
+		return false
+	}
+	if err := checkTarget(ctx, f, targetURL.Hostname(), logger); err != nil {
 		return false
 	}
 
@@ -92,7 +97,7 @@ func ProbeWebsocket(ctx context.Context, target string, module config.Module, re
 				return nil, err
 			}
 			start := time.Now()
-			conn, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			conn, err := filter.Dialer(ctx, f).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 			if err == nil {
 				connectDuration = time.Since(start).Seconds()
 				durationGaugeVec.WithLabelValues("connect").Add(connectDuration)

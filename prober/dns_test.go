@@ -33,37 +33,62 @@ var PROTOCOLS = [...]string{"udp", "tcp"}
 // startDNSServer starts a DNS server with a given handler function on a random port.
 // Returns the Server object itself as well as the net.Addr corresponding to the server port.
 func startDNSServer(protocol string, handler func(dns.ResponseWriter, *dns.Msg)) (*dns.Server, net.Addr) {
+	// A wildcard listener can get a port another process holds on 127.0.0.1, which then takes the query.
+	server, addr, err := startDNSServerOn("127.0.0.1:0", protocol, handler)
+	if err != nil {
+		panic(err)
+	}
+	return server, addr
+}
+
+// startDNSServerOn returns the listen error, so a caller can retry when the port is taken.
+func startDNSServerOn(addr, protocol string, handler func(dns.ResponseWriter, *dns.Msg)) (*dns.Server, net.Addr, error) {
 	h := dns.NewServeMux()
 	h.HandleFunc(".", handler)
 
-	server := &dns.Server{Addr: ":0", Net: protocol, Handler: h}
+	server := &dns.Server{Addr: addr, Net: protocol, Handler: h}
+	var err error
 	if protocol == "udp" {
-		a, err := net.ResolveUDPAddr(server.Net, server.Addr)
-		if err != nil {
-			panic(err)
-		}
-		l, err := net.ListenUDP(server.Net, a)
-		if err != nil {
-			panic(err)
-		}
-		server.PacketConn = l
+		server.PacketConn, err = net.ListenPacket(protocol, addr)
 	} else {
-		a, err := net.ResolveTCPAddr(server.Net, server.Addr)
-		if err != nil {
-			panic(err)
-		}
-		l, err := net.ListenTCP(server.Net, a)
-		if err != nil {
-			panic(err)
-		}
-		server.Listener = l
+		server.Listener, err = net.Listen(protocol, addr)
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	go server.ActivateAndServe()
 
 	if protocol == "tcp" {
-		return server, server.Listener.Addr()
+		return server, server.Listener.Addr(), nil
 	}
-	return server, server.PacketConn.LocalAddr()
+	return server, server.PacketConn.LocalAddr(), nil
+}
+
+// startLoopbackDNSServers serves one port on 127.0.0.1 and ::1, because a wildcard
+// listener can get a port another process holds on 127.0.0.1.
+func startLoopbackDNSServers(t *testing.T, protocol string) string {
+	t.Helper()
+	for range 10 {
+		server4, addr := startDNSServer(protocol, recursiveDNSHandler)
+		_, port, _ := net.SplitHostPort(addr.String())
+		server6, _, err := startDNSServerOn(net.JoinHostPort("::1", port), protocol, recursiveDNSHandler)
+		if err != nil {
+			// Closing the socket stops the server, even if it has not started to serve yet.
+			if protocol == "tcp" {
+				server4.Listener.Close()
+			} else {
+				server4.PacketConn.Close()
+			}
+			continue
+		}
+		t.Cleanup(func() {
+			server4.Shutdown()
+			server6.Shutdown()
+		})
+		return port
+	}
+	t.Fatal("found no port that is free on both 127.0.0.1 and ::1")
+	return ""
 }
 
 func recursiveDNSHandler(w dns.ResponseWriter, r *dns.Msg) {
@@ -170,7 +195,7 @@ func TestRecursiveDNSResponse(t *testing.T) {
 
 			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			result := ProbeDNS(testCTX, addr.String(), config.Module{Timeout: time.Second, DNS: test.Probe}, registry, promslog.NewNopLogger())
+			result := ProbeDNS(testCTX, addr.String(), config.Module{Timeout: time.Second, DNS: test.Probe}, registry, promslog.NewNopLogger(), nil)
 			if result != test.ShouldSucceed {
 				t.Fatalf("Test %d had unexpected result: %v", i, result)
 			}
@@ -374,7 +399,7 @@ func TestAuthoritativeDNSResponse(t *testing.T) {
 			registry := prometheus.NewRegistry()
 			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			result := ProbeDNS(testCTX, addr.String(), config.Module{Timeout: time.Second, DNS: test.Probe}, registry, promslog.NewNopLogger())
+			result := ProbeDNS(testCTX, addr.String(), config.Module{Timeout: time.Second, DNS: test.Probe}, registry, promslog.NewNopLogger(), nil)
 			if result != test.ShouldSucceed {
 				t.Fatalf("Test %d had unexpected result: %v", i, result)
 			}
@@ -449,7 +474,7 @@ func TestServfailDNSResponse(t *testing.T) {
 			registry := prometheus.NewRegistry()
 			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			result := ProbeDNS(testCTX, addr.String(), config.Module{Timeout: time.Second, DNS: test.Probe}, registry, promslog.NewNopLogger())
+			result := ProbeDNS(testCTX, addr.String(), config.Module{Timeout: time.Second, DNS: test.Probe}, registry, promslog.NewNopLogger(), nil)
 			if result != test.ShouldSucceed {
 				t.Fatalf("Test %d had unexpected result: %v", i, result)
 			}
@@ -491,10 +516,7 @@ func TestDNSProtocol(t *testing.T) {
 	}
 
 	for _, protocol := range PROTOCOLS {
-		server, addr := startDNSServer(protocol, recursiveDNSHandler)
-		defer server.Shutdown()
-
-		_, port, _ := net.SplitHostPort(addr.String())
+		port := startLoopbackDNSServers(t, protocol)
 
 		// Prefer IPv6
 		module := config.Module{
@@ -509,7 +531,7 @@ func TestDNSProtocol(t *testing.T) {
 		registry := prometheus.NewRegistry()
 		testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		result := ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger())
+		result := ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger(), nil)
 		if !result {
 			t.Fatalf("DNS protocol: \"%v\", preferred \"ip6\" connection test failed, expected success.", protocol)
 		}
@@ -535,7 +557,7 @@ func TestDNSProtocol(t *testing.T) {
 		registry = prometheus.NewRegistry()
 		testCTX, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		result = ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger())
+		result = ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger(), nil)
 		if !result {
 			t.Fatalf("DNS protocol: \"%v\", preferred \"ip4\" connection test failed, expected success.", protocol)
 		}
@@ -561,7 +583,7 @@ func TestDNSProtocol(t *testing.T) {
 		registry = prometheus.NewRegistry()
 		testCTX, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		result = ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger())
+		result = ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger(), nil)
 		if !result {
 			t.Fatalf("DNS protocol: \"%v\" connection test failed, expected success.", protocol)
 		}
@@ -586,7 +608,7 @@ func TestDNSProtocol(t *testing.T) {
 		registry = prometheus.NewRegistry()
 		testCTX, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		result = ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger())
+		result = ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger(), nil)
 		if protocol == "udp" {
 			if !result {
 				t.Fatalf("DNS test connection with protocol %s failed, expected success.", protocol)
@@ -629,7 +651,7 @@ func TestDNSMetrics(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	result := ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger())
+	result := ProbeDNS(testCTX, net.JoinHostPort("localhost", port), module, registry, promslog.NewNopLogger(), nil)
 	if !result {
 		t.Fatalf("DNS test connection failed, expected success.")
 	}
@@ -654,4 +676,24 @@ func TestDNSMetrics(t *testing.T) {
 	}
 
 	checkMetrics(expectedMetrics, mfs, t)
+}
+
+func TestDNSFilter(t *testing.T) {
+	for _, protocol := range []string{"udp", "tcp"} {
+		// A source IP makes the prober build its own dialer.
+		for name, srcIP := range map[string]string{protocol: "", protocol + " source ip": "127.0.0.1"} {
+			t.Run(name, func(t *testing.T) {
+				server, addr := startDNSServer(protocol, recursiveDNSHandler)
+				t.Cleanup(func() { server.Shutdown() })
+				checkFilterDials(t, filterProbe{
+					probe:  ProbeDNS,
+					target: addr.String(),
+					module: config.Module{Prober: "dns", DNS: config.DNSProbe{
+						IPProtocol: "ip4", TransportProtocol: protocol, QueryName: "example.com", Recursion: true, SourceIPAddress: srcIP,
+					}},
+					ports: []uint16{addrPort(addr.String())},
+				})
+			})
+		}
+	}
 }

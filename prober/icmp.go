@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"runtime"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"golang.org/x/net/ipv6"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 var (
@@ -56,7 +58,11 @@ func getICMPSequence() uint16 {
 	return icmpSequence
 }
 
-func ProbeICMP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) (success bool) {
+func ProbeICMP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) (success bool) {
+	f = withRejectGauge(registry, f, "icmp")
+	if err := checkTarget(ctx, f, target, logger); err != nil {
+		return false
+	}
 	var (
 		requestType     icmp.Type
 		replyType       icmp.Type
@@ -87,6 +93,14 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 		return false
 	}
 	durationGaugeVec.WithLabelValues("resolve").Add(lookupTime)
+
+	if f != nil {
+		dstAddr, _ := netip.AddrFromSlice(dstIPAddr.IP)
+		if err := f.Dial(ctx, netip.AddrPortFrom(dstAddr.Unmap(), 0)); err != nil {
+			logger.Error("Address rejected by filter", "err", err)
+			return false
+		}
+	}
 
 	var srcIP net.IP
 	if len(module.ICMP.SourceIPAddress) > 0 {
