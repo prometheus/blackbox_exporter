@@ -42,8 +42,10 @@ func TestRulesDial(t *testing.T) {
 		{name: "host lists only", filter: Rules{DenyHosts: patterns(`.*`)}, addr: "0.0.0.0", allowed: true},
 		{name: "deny match", filter: Rules{DenyCIDRs: prefixes("127.0.0.0/8")}, addr: "127.0.0.1", allowed: false},
 		{name: "deny no match", filter: Rules{DenyCIDRs: prefixes("127.0.0.0/8")}, addr: "192.0.2.1", allowed: true},
+		{name: "second deny entry", filter: Rules{DenyCIDRs: prefixes("10.0.0.0/8", "127.0.0.0/8")}, addr: "127.0.0.1", allowed: false},
 		{name: "allow match", filter: Rules{AllowCIDRs: prefixes("192.0.2.0/24")}, addr: "192.0.2.1", allowed: true},
 		{name: "allow no match", filter: Rules{AllowCIDRs: prefixes("192.0.2.0/24")}, addr: "198.51.100.1", allowed: false},
+		{name: "second allow entry", filter: Rules{AllowCIDRs: prefixes("192.0.2.0/24", "198.51.100.0/24")}, addr: "198.51.100.1", allowed: true},
 		{name: "allow range, deny host", filter: Rules{AllowCIDRs: prefixes("10.0.0.0/8"), DenyCIDRs: prefixes("10.0.0.5/32")}, addr: "10.0.0.5", allowed: false},
 		{name: "allow range, other host", filter: Rules{AllowCIDRs: prefixes("10.0.0.0/8"), DenyCIDRs: prefixes("10.0.0.5/32")}, addr: "10.0.0.6", allowed: true},
 		{name: "deny wins over equal allow", filter: Rules{AllowCIDRs: prefixes("10.0.0.0/8"), DenyCIDRs: prefixes("10.0.0.0/8")}, addr: "10.1.1.1", allowed: false},
@@ -107,9 +109,11 @@ func TestRulesTarget(t *testing.T) {
 		{name: "deny trailing dot", filter: Rules{DenyHosts: patterns(`example\.com`)}, host: "example.com.", allowed: false},
 		{name: "deny no match", filter: Rules{DenyHosts: patterns(`example\.com`)}, host: "example.net", allowed: true},
 		{name: "deny regexp", filter: Rules{DenyHosts: patterns(`.*\.internal`)}, host: "db.internal", allowed: false},
+		{name: "second deny entry", filter: Rules{DenyHosts: patterns(`example\.net`, `example\.com`)}, host: "example.com", allowed: false},
 		{name: "allow match", filter: Rules{AllowHosts: patterns(`.*\.example\.com`)}, host: "a.example.com", allowed: true},
 		{name: "allow suffix only", filter: Rules{AllowHosts: patterns(`example\.com`)}, host: "example.com.evil.net", allowed: false},
 		{name: "allow no match", filter: Rules{AllowHosts: patterns(`example\.com`)}, host: "example.net", allowed: false},
+		{name: "second allow entry", filter: Rules{AllowHosts: patterns(`example\.net`, `example\.com`)}, host: "example.com", allowed: true},
 		{name: "allow empty host", filter: Rules{AllowHosts: patterns(`example\.com`)}, host: "", allowed: false},
 		{name: "deny wins", filter: Rules{AllowHosts: patterns(`.*`), DenyHosts: patterns(`example\.com`)}, host: "example.com", allowed: false},
 		{name: "ip literal", filter: Rules{DenyHosts: patterns(`127\.0\.0\.1`)}, host: "127.0.0.1", allowed: false},
@@ -129,6 +133,8 @@ func TestRulesTarget(t *testing.T) {
 
 type ctxKey struct{}
 
+var errDenied = errors.New("denied")
+
 // ctxFilter records whether Dial got the probe context, and rejects every dial.
 type ctxFilter struct{ got *bool }
 
@@ -136,7 +142,7 @@ func (ctxFilter) Target(context.Context, string) error { return nil }
 
 func (f ctxFilter) Dial(ctx context.Context, _ netip.AddrPort) error {
 	*f.got = ctx.Value(ctxKey{}) != nil
-	return errors.New("denied")
+	return errDenied
 }
 
 func TestDialer(t *testing.T) {
@@ -151,7 +157,19 @@ func TestDialer(t *testing.T) {
 	if _, ok := errors.AsType[*net.OpError](err); !ok {
 		t.Fatalf("dial error = %v, want a *net.OpError from the filter", err)
 	}
+	// A refused connect is also a *net.OpError, so check that the filter error caused it.
+	if !errors.Is(err, errDenied) {
+		t.Fatalf("dial error = %v, want the filter error", err)
+	}
 	if !got {
 		t.Fatal("Dial did not get the probe context")
+	}
+
+	got = false
+	if err := Dialer(probeCtx, ctxFilter{got: &got}).ControlContext(probeCtx, "tcp", "not-an-address", nil); err == nil {
+		t.Fatal("dial hook accepted an address it cannot parse")
+	}
+	if got {
+		t.Fatal("dial hook ran the filter on an address it cannot parse")
 	}
 }

@@ -37,7 +37,8 @@ type Filter interface {
 }
 
 // Rules rejects a host or address that matches a deny list, or misses a non-empty allow list.
-// IPv4-mapped addresses match IPv4 prefixes. With a CIDR list set, 0.0.0.0 and :: are rejected.
+// IPv4-mapped addresses match IPv4 prefixes. NAT64 and 6to4 addresses do not.
+// With a CIDR list set, 0.0.0.0 and :: are rejected.
 // Host patterns must be anchored, because Target uses MatchString. Host lists are not a security boundary.
 type Rules struct {
 	AllowCIDRs []netip.Prefix
@@ -59,7 +60,6 @@ func (r Rules) Target(_ context.Context, host string) error {
 			return fmt.Errorf("host %q matches denied pattern %q", host, re)
 		}
 	}
-	// no allow list, pass and return
 	if len(r.AllowHosts) == 0 {
 		return nil
 	}
@@ -115,6 +115,7 @@ func contains(p netip.Prefix, addr netip.Addr) bool {
 }
 
 // Dialer returns a plain dialer for a nil f, so probes without a filter dial as before.
+// Otherwise each connect runs f.Dial with ctx, the probe context, and fails on a rejection.
 func Dialer(ctx context.Context, f Filter) *net.Dialer {
 	d := &net.Dialer{}
 	if f == nil {
