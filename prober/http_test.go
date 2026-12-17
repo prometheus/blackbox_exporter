@@ -2209,6 +2209,35 @@ func TestHTTP3ProbeQUICMixedCaseHTTPScheme(t *testing.T) {
 	}
 }
 
+func TestHTTP3ProbeQUICNoScheme(t *testing.T) {
+	s, serverURL := setupHTTP3Server(t)
+	defer s.Close()
+
+	// A target without a scheme defaults to http://, which must be
+	// upgraded to https:// when HTTP/3 is enabled.
+	target := strings.TrimPrefix(serverURL, "https://")
+
+	registry := prometheus.NewRegistry()
+	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	result := ProbeHTTP(testCTX, target, config.Module{
+		Timeout: 5 * time.Second,
+		HTTP: config.HTTPProbe{
+			IPProtocolFallback: true,
+			UseHTTP3:           true,
+			ValidHTTPVersions:  []string{"HTTP/3.0"},
+			HTTPClientConfig: pconfig.HTTPClientConfig{
+				TLSConfig: pconfig.TLSConfig{InsecureSkipVerify: true},
+			},
+		},
+	}, registry, promslog.NewNopLogger())
+
+	if !result {
+		t.Fatalf("HTTP/3 QUIC probe without a scheme failed unexpectedly")
+	}
+}
+
 func generateTLSConfig() (*tls.Config, error) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
@@ -2283,4 +2312,35 @@ func setupHTTP3Server(t *testing.T) (*http3.Server, string) {
 		// Server started
 	}
 	return server, serverURL
+}
+
+func TestHTTPProbeNoSchemeStaysPlainHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	// Without HTTP/3 a target with no scheme must still be probed over plain http.
+	target := strings.TrimPrefix(ts.URL, "http://")
+
+	registry := prometheus.NewRegistry()
+	testCTX, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	result := ProbeHTTP(testCTX, target, config.Module{
+		Timeout: 3 * time.Second,
+		HTTP:    config.HTTPProbe{IPProtocolFallback: true},
+	}, registry, promslog.NewNopLogger())
+	if !result {
+		t.Fatalf("probe of a target without a scheme failed unexpectedly")
+	}
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRegistryResults(map[string]float64{
+		"probe_http_status_code": 200,
+		"probe_http_ssl":         0,
+	}, mfs, t)
 }
