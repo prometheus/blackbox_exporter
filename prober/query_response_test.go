@@ -215,6 +215,78 @@ func TestReadLineUntilRegexpMatchBufferLimit(t *testing.T) {
 	}
 }
 
+// chunkReader returns one chunk per Read, so a later chunk stays unread until
+// the caller asks for more than it has buffered.
+type chunkReader struct {
+	chunks [][]byte
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if len(r.chunks) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.chunks[0])
+	if n < len(r.chunks[0]) {
+		r.chunks[0] = r.chunks[0][n:]
+		return n, nil
+	}
+	r.chunks = r.chunks[1:]
+	return n, nil
+}
+
+func TestReadUntilRegexpMatchSplitReads(t *testing.T) {
+	logger := promslog.NewNopLogger()
+	r := &chunkReader{chunks: [][]byte{[]byte("SSH-2.0-"), []byte("OpenSSH")}}
+	type result struct {
+		line  []byte
+		match []int
+		err   error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, match, err := readUntilRegexpMatch(bufferedReader(r), config.MustNewRegexp("SSH-2\\.0-OpenSSH"), logger)
+		ch <- result{line, match, err}
+	}()
+	select {
+	case got := <-ch:
+		if got.err != nil {
+			t.Fatalf("unexpected error: %v", got.err)
+		}
+		if got.match == nil || string(got.line) != "SSH-2.0-OpenSSH" {
+			t.Fatalf("got %q, match %v", got.line, got.match)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the second read")
+	}
+}
+
+func TestReadUntilRegexpMatchBufferLimit(t *testing.T) {
+	logger := promslog.NewNopLogger()
+	extra := 4096
+	payload := bytes.Repeat([]byte("A"), bufio.MaxScanTokenSize+extra)
+	counted := &countReader{r: bytes.NewReader(payload)}
+	_, match, err := readUntilRegexpMatch(bufferedReader(counted), config.MustNewRegexp("^<done/>$"), logger)
+	if err != bufio.ErrBufferFull {
+		t.Fatalf("got err %v, want ErrBufferFull", err)
+	}
+	if match != nil {
+		t.Fatal("matched a reply past the buffer")
+	}
+	if counted.n > bufio.MaxScanTokenSize {
+		t.Fatalf("read %d bytes, limit %d", counted.n, bufio.MaxScanTokenSize)
+	}
+}
+
+func TestReadUntilRegexpMatchNoMatch(t *testing.T) {
+	line, match, err := readUntilRegexpMatch(bufferedReader(bytes.NewReader([]byte("hello"))), config.MustNewRegexp("^SSH-2.0-"), promslog.NewNopLogger())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if match != nil {
+		t.Fatalf("matched %q", line)
+	}
+}
+
 func TestReadUntilRegexpMatchLeavesTail(t *testing.T) {
 	reader := bufferedReader(bytes.NewReader([]byte("<a/><b/>")))
 	line, match, err := readUntilRegexpMatch(reader, config.MustNewRegexp("^<a/>"), promslog.NewNopLogger())

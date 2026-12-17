@@ -79,7 +79,7 @@ func readLineUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, logger *sl
 
 // readUntilRegexpMatch reads until re matches, without requiring a trailing newline.
 // Bytes after the match stay buffered for the next query_response step.
-func readUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, _ *slog.Logger) ([]byte, []int, error) {
+func readUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, logger *slog.Logger) ([]byte, []int, error) {
 	for {
 		if got := reader.Buffered(); got > 0 {
 			buf, err := reader.Peek(got)
@@ -95,6 +95,7 @@ func readUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, _ *slog.Logger
 						return nil, nil, err
 					}
 				}
+				logger.Debug("Read line", "line", string(line))
 				return line, match, nil
 			}
 			if got >= reader.Size() {
@@ -103,6 +104,13 @@ func readUntilRegexpMatch(reader *bufio.Reader, re config.Regexp, _ *slog.Logger
 		}
 		if _, err := reader.Peek(reader.Buffered() + 1); err != nil {
 			if err == io.EOF {
+				if got := reader.Buffered(); got > 0 {
+					buf, peekErr := reader.Peek(got)
+					if peekErr != nil {
+						return nil, nil, peekErr
+					}
+					logger.Debug("Read line", "line", string(buf))
+				}
 				return nil, nil, nil
 			}
 			return nil, nil, err
@@ -177,6 +185,11 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 		probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(&state).Unix()))
 		probeSSLLastInformation.WithLabelValues(getFingerprint(&state), getSubject(&state), getIssuer(&state), getDNSNames(&state), getSerialNumber(&state)).Set(1)
 		checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
+	}
+
+	// The read buffer is 64KiB. Create it only when the probe has steps.
+	if len(queryResponses) == 0 {
+		return true
 	}
 
 	reader := bufferedReader(conn)

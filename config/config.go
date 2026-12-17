@@ -557,7 +557,7 @@ func (s *TCPProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	if s.CheckRevoked && !s.TLS && !usesStartTLS(s.QueryResponse) {
 		return errors.New("check_revoked cannot be used when tls is false and no query_response step uses starttls")
 	}
-	return validateQueryResponses(s.QueryResponse)
+	return nil
 }
 
 // usesStartTLS reports whether any query_response step upgrades the connection to TLS.
@@ -579,18 +579,6 @@ func (s *UnixProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	}
 	if s.CheckRevoked && !s.TLS && !usesStartTLS(s.QueryResponse) {
 		return errors.New("check_revoked cannot be used when tls is false and no query_response step uses starttls")
-	}
-	return validateQueryResponses(s.QueryResponse)
-}
-
-func validateQueryResponses(qrs []QueryResponse) error {
-	for _, qr := range qrs {
-		if !qr.SkipNewlineOnExpect {
-			continue
-		}
-		if qr.Expect.Regexp == nil {
-			return errors.New("skip_newline_on_expect requires expect")
-		}
 	}
 	return nil
 }
@@ -633,6 +621,9 @@ func (s *QueryResponse) UnmarshalYAML(unmarshal func(any) error) error {
 	}
 	if s.Expect.Regexp != nil && s.ExpectBytes != "" {
 		return errors.New("expect and expect_bytes are mutually exclusive")
+	}
+	if s.SkipNewlineOnExpect && s.Expect.Regexp == nil {
+		return errors.New("skip_newline_on_expect requires expect")
 	}
 	// TODO(electron0zero): define a proper validate interface for the prober config instead of doing validation here.
 	labelNames := make(map[string]struct{}, len(s.Labels))

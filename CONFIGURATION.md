@@ -243,6 +243,8 @@ regexp: <regex>,
 # By default "expect" reads newline-delimited lines (as with SMTP or IRC).
 # "skip_newline_on_expect" matches "expect" against incoming data without waiting
 # for a line terminator; it requires "expect".
+# "^" matches only at the start of all data read so far, so "^SSH-2.0-" fails
+# when an earlier line came first.
 # To prevent early matching in a case a message arrives in 2 parts, make sure to match
 # a fixed pattern at end of message, e.g. "</message>" for XMPP
 # A read longer than 64KiB fails the probe.
@@ -290,6 +292,10 @@ tls_config:
 # By default "expect" reads newline-delimited lines.
 # "skip_newline_on_expect" matches "expect" without waiting for a line terminator;
 # it requires "expect".
+# "^" matches only at the start of all data read so far, so "^SSH-2.0-" fails
+# when an earlier line came first.
+# To prevent early matching in a case a message arrives in 2 parts, make sure to match
+# a fixed pattern at end of message, e.g. "</message>" for XMPP
 # A read longer than 64KiB fails the probe.
 # "expect_bytes" does exact byte-by-byte match, mutually exclusive with "expect".
 # "labels" can define labels which will be exported on metric "probe_expect_info";
