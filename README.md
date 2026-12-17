@@ -317,7 +317,8 @@ Also see [SECURITY.md](SECURITY.md)
 ### Filtering probe destinations
 
 A module [filter](CONFIGURATION.md#filter) can allow or deny probe targets by host, and connections by address range (CIDR).
-Use it on every module to keep probes away from internal addresses, such as loopback or a cloud metadata endpoint.
+Set CIDR lists on each module that `/probe` callers can select, to keep probes away from internal addresses, such as loopback or a cloud metadata endpoint.
+Host lists alone do not block internal addresses. The unix prober does not support a filter.
 A module without a filter is not filtered, and any `/probe` caller can select it with the `module` parameter.
 
 [circleci]: https://circleci.com/gh/prometheus/blackbox_exporter

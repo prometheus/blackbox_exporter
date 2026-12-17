@@ -156,10 +156,11 @@ modules:
         - 0.0.0.0/8
         - 127.0.0.0/8
         - 10.0.0.0/8
+        - 100.64.0.0/10
         - 172.16.0.0/12
         - 192.168.0.0/16
         - 169.254.0.0/16
-        - ::/128
+        - 64:ff9b::/96
         - ::1/128
         - fc00::/7
         - fe80::/10
@@ -176,7 +177,7 @@ modules:
     timeout: 5s
     filter:
       allow_hosts:
-        - '.*\.example\.com'
+        - '(.*\.)?example\.com'
       deny_hosts:
         - 'admin\.example\.com'
   imap_starttls:
