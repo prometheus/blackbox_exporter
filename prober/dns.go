@@ -251,7 +251,9 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 			return false
 		}
 		logger.Debug("Using local address", "srcIP", srcIP)
-		client.Dialer = filter.Dialer(ctx, f)
+		if client.Dialer == nil {
+			client.Dialer = &net.Dialer{}
+		}
 		if module.DNS.TransportProtocol == "tcp" {
 			client.Dialer.LocalAddr = &net.TCPAddr{IP: srcIP}
 		} else {

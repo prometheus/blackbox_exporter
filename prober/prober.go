@@ -23,6 +23,8 @@ import (
 	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
+// ProbeFn runs one probe. Probers check targets and connections only with f, a nil f checks
+// nothing, and they ignore module.Filter. The handler passes module.Filter.Rules() as f.
 type ProbeFn func(ctx context.Context, target string, config config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) bool
 
 const (

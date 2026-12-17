@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptrace"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -840,4 +841,62 @@ func getDecompressionReader(algorithm string, origBody io.ReadCloser) (io.ReadCl
 func shouldResolveDNSWithProxy(httpProbe config.HTTPProbe) bool {
 	proxySet := httpProbe.HTTPClientConfig.ProxyURL.URL != nil || httpProbe.HTTPClientConfig.ProxyFromEnvironment
 	return !httpProbe.SkipResolvePhaseWithProxy || !proxySet
+}
+
+// dialQUIC is an http3.Transport Dial that runs f.Dial, because QUIC does not use a net.Dialer.
+// It follows the default Dial of quic-go v0.66.0 (http3/transport.go and http3/ip_addr.go),
+// but quic.DialAddrEarly opens a new UDP socket per dial.
+func dialQUIC(ctx context.Context, f filter.Filter, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	portNum, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("parse port %q: %w", port, err)
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	// The resolver API does not promise a non-empty result without an error.
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("lookup %s: no addresses", host)
+	}
+	// The default http3 dial prefers IPv4, so keep that order.
+	ip := ips[0]
+	for _, a := range ips {
+		if a.Unmap().Is4() {
+			ip = a
+			break
+		}
+	}
+	dst := netip.AddrPortFrom(ip.Unmap(), uint16(portNum))
+	network := "udp6"
+	if dst.Addr().Is4() {
+		network = "udp4"
+	}
+	if err := f.Dial(ctx, dst); err != nil {
+		return nil, &net.OpError{Op: "dial", Net: network, Addr: net.UDPAddrFromAddrPort(dst), Err: fmt.Errorf("rejected by filter: %w", err)}
+	}
+	// Emit the events the default http3 dial emits, which the probe's phase timings use.
+	trace := httptrace.ContextClientTrace(ctx)
+	if trace != nil && trace.ConnectStart != nil {
+		trace.ConnectStart("udp", dst.String())
+	}
+	if trace != nil && trace.TLSHandshakeStart != nil {
+		trace.TLSHandshakeStart()
+	}
+	conn, err := quic.DialAddrEarly(ctx, dst.String(), tlsCfg, cfg)
+	if trace != nil && trace.TLSHandshakeDone != nil {
+		var state tls.ConnectionState
+		if conn != nil {
+			state = conn.ConnectionState().TLS
+		}
+		trace.TLSHandshakeDone(state, err)
+	}
+	if trace != nil && trace.ConnectDone != nil {
+		trace.ConnectDone("udp", dst.String(), err)
+	}
+	return conn, err
 }

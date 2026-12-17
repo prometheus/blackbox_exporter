@@ -45,8 +45,9 @@ func checkCRL(ctx context.Context, state *tls.ConnectionState, enabled bool, pro
 }
 
 // crlHTTPClient returns the client used to fetch CRLs. A non-nil proxy makes the
-// fetch follow the same proxy settings as the probe itself; probes without proxy
-// support pass nil, which leaves Go's default transport in place.
+// fetch follow the same proxy settings as the probe itself. Probes without proxy
+// support pass a nil proxy, which keeps Go's default transport unless f is set.
+// With f set, the fetch skips the environment proxy and dials through f.
 func crlHTTPClient(ctx context.Context, proxy *pconfig.ProxyConfig, f filter.Filter) *http.Client {
 	if proxy == nil && f == nil {
 		return &http.Client{}
@@ -55,7 +56,7 @@ func crlHTTPClient(ctx context.Context, proxy *pconfig.ProxyConfig, f filter.Fil
 	if proxy != nil {
 		transport.Proxy = proxy.Proxy()
 		transport.ProxyConnectHeader = proxy.GetProxyConnectHeader()
-	} else if f != nil {
+	} else {
 		// Through the environment proxy, the filter would see only the proxy address.
 		transport.Proxy = nil
 	}
