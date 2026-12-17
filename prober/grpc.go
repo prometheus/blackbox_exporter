@@ -142,11 +142,8 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 	if err != nil {
 		targetHost = targetURL.Host
 	}
-	if f != nil {
-		if err := f.Target(ctx, targetHost); err != nil {
-			logger.Error("Target rejected by filter", "err", err)
-			return false
-		}
+	if err := checkTarget(ctx, f, targetHost, logger); err != nil {
+		return false
 	}
 
 	md := module.GRPC.Metadata

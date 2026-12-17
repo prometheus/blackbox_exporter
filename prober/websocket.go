@@ -39,11 +39,8 @@ func ProbeWebsocket(ctx context.Context, target string, module config.Module, re
 		logger.Error("Could not parse target URL", "err", err)
 		return false
 	}
-	if f != nil {
-		if err := f.Target(ctx, targetURL.Hostname()); err != nil {
-			logger.Error("Target rejected by filter", "err", err)
-			return false
-		}
+	if err := checkTarget(ctx, f, targetURL.Hostname(), logger); err != nil {
+		return false
 	}
 
 	logger.Debug("probing websocket", "target", targetURL.String())

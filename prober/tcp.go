@@ -35,9 +35,12 @@ func dialTCP(ctx context.Context, target string, module config.Module, registry 
 		logger.Error("Error splitting target address and port", "err", err)
 		return nil, err
 	}
-	if f != nil {
-		if err := f.Target(ctx, targetAddress); err != nil {
-			logger.Error("Target rejected by filter", "err", err)
+	if err := checkTarget(ctx, f, targetAddress, logger); err != nil {
+		return nil, err
+	}
+	// The hostname parameter sets the server name, and an SNI router routes by it.
+	if serverName := module.TCP.TLSConfig.ServerName; serverName != "" {
+		if err := checkTarget(ctx, f, serverName, logger); err != nil {
 			return nil, err
 		}
 	}

@@ -405,10 +405,15 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 	targetHost := targetURL.Hostname()
 	targetPort := targetURL.Port()
-	if f != nil {
-		if err := f.Target(ctx, targetHost); err != nil {
-			logger.Error("Target rejected by filter", "err", err)
-			return false
+	if err := checkTarget(ctx, f, targetHost, logger); err != nil {
+		return false
+	}
+	// The hostname parameter sets this header, and a shared ingress routes by it.
+	for name, value := range httpConfig.Headers {
+		if textproto.CanonicalMIMEHeaderKey(name) == "Host" {
+			if err := checkTarget(ctx, f, (&url.URL{Host: value}).Hostname(), logger); err != nil {
+				return false
+			}
 		}
 	}
 

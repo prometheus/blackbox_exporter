@@ -148,6 +148,18 @@ func ipHash(ip net.IP) float64 {
 	return float64(h.Sum32())
 }
 
+// checkTarget takes a nil f and logs a rejection, so each prober reports it the same way.
+func checkTarget(ctx context.Context, f filter.Filter, host string, logger *slog.Logger) error {
+	if f == nil {
+		return nil
+	}
+	err := f.Target(ctx, host)
+	if err != nil {
+		logger.Error("Target rejected by filter", "err", err)
+	}
+	return err
+}
+
 // withRejectGauge registers probe_failed_due_to_filter and sets it when f rejects, so every Filter sets it.
 func withRejectGauge(registry *prometheus.Registry, f filter.Filter, prober string) filter.Filter {
 	// Without a filter the probe output stays as it was before filters existed.

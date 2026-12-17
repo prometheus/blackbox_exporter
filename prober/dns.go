@@ -197,11 +197,8 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 		}
 		targetAddr = target
 	}
-	if f != nil {
-		if err := f.Target(ctx, targetAddr); err != nil {
-			logger.Error("Target rejected by filter", "err", err)
-			return false
-		}
+	if err := checkTarget(ctx, f, targetAddr, logger); err != nil {
+		return false
 	}
 	ip, lookupTime, err := chooseProtocol(ctx, module.DNS.IPProtocol, module.DNS.IPProtocolFallback, targetAddr, registry, logger)
 	if err != nil {

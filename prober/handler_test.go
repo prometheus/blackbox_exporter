@@ -356,6 +356,7 @@ func TestTCPHostnameParam(t *testing.T) {
 }
 
 func TestHandlerModuleFilter(t *testing.T) {
+	secretDeny := config.Filter{DenyHosts: []config.Regexp{config.MustNewRegexp(`^(?i:secret\.example\.com)$`)}}
 	c := &config.Config{
 		Modules: map[string]config.Module{
 			"tcp_filter": {
@@ -364,19 +365,51 @@ func TestHandlerModuleFilter(t *testing.T) {
 				TCP:     config.TCPProbe{IPProtocol: "ip4"},
 				Filter:  loopbackDeny,
 			},
+			"tcp_host_filter": {
+				Prober:  "tcp",
+				Timeout: 10 * time.Second,
+				TCP:     config.TCPProbe{IPProtocol: "ip4"},
+				Filter:  secretDeny,
+			},
+			"http_host_filter": {
+				Prober:  "http",
+				Timeout: 10 * time.Second,
+				HTTP:    config.HTTPProbe{IPProtocol: "ip4"},
+				Filter:  secretDeny,
+			},
 		},
 	}
-	req, err := http.NewRequest("GET", "?module=tcp_filter&target="+serveTCP(t, nil), nil)
-	if err != nil {
-		t.Fatal(err)
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	tcpTarget := serveTCP(t, nil)
+	tests := []struct {
+		name   string
+		module string
+		target string
+		host   string
+		want   []string
+	}{
+		{name: "tcp address", module: "tcp_filter", target: tcpTarget, want: []string{`probe_failed_due_to_filter{prober="tcp"} 1`, "probe_success 0"}},
+		{name: "tcp denied hostname", module: "tcp_host_filter", target: tcpTarget, host: "secret.example.com", want: []string{`probe_failed_due_to_filter{prober="tcp"} 1`, "probe_success 0"}},
+		{name: "tcp other hostname", module: "tcp_host_filter", target: tcpTarget, host: "other.example.com", want: []string{`probe_failed_due_to_filter{prober="tcp"} 0`, "probe_success 1"}},
+		{name: "http denied hostname", module: "http_host_filter", target: ts.URL, host: "secret.example.com", want: []string{`probe_failed_due_to_filter{prober="http"} 1`, "probe_success 0"}},
+		{name: "http denied hostname with port", module: "http_host_filter", target: ts.URL, host: "secret.example.com:8080", want: []string{`probe_failed_due_to_filter{prober="http"} 1`, "probe_success 0"}},
+		{name: "http other hostname", module: "http_host_filter", target: ts.URL, host: "other.example.com", want: []string{`probe_failed_due_to_filter{prober="http"} 0`, "probe_success 1"}},
 	}
-	rr := httptest.NewRecorder()
-	Handler(rr, req, c, promslog.NewNopLogger(), &ResultHistory{}, 0.5, nil, nil, &promslog.Config{})
-
-	for _, want := range []string{`probe_failed_due_to_filter{prober="tcp"} 1`, "probe_success 0"} {
-		if !strings.Contains(rr.Body.String(), want) {
-			t.Errorf("response body has no %q: %v", want, rr.Body.String())
-		}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "?module="+tc.module+"&target="+url.QueryEscape(tc.target)+"&hostname="+tc.host, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rr := httptest.NewRecorder()
+			Handler(rr, req, c, promslog.NewNopLogger(), &ResultHistory{}, 0.5, nil, nil, &promslog.Config{})
+			for _, want := range tc.want {
+				if !strings.Contains(rr.Body.String(), want) {
+					t.Errorf("response body has no %q: %v", want, rr.Body.String())
+				}
+			}
+		})
 	}
 }
 

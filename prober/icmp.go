@@ -60,11 +60,8 @@ func getICMPSequence() uint16 {
 
 func ProbeICMP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) (success bool) {
 	f = withRejectGauge(registry, f, "icmp")
-	if f != nil {
-		if err := f.Target(ctx, target); err != nil {
-			logger.Error("Target rejected by filter", "err", err)
-			return false
-		}
+	if err := checkTarget(ctx, f, target, logger); err != nil {
+		return false
 	}
 	var (
 		requestType     icmp.Type
