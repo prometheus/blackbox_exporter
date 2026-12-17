@@ -404,6 +404,11 @@ type DNSProbe struct {
 	ValidateAnswer     DNSRRValidator   `yaml:"validate_answer_rrs,omitempty" json:"validate_answer_rrs,omitzero"`
 	ValidateAuthority  DNSRRValidator   `yaml:"validate_authority_rrs,omitempty" json:"validate_authority_rrs,omitzero"`
 	ValidateAdditional DNSRRValidator   `yaml:"validate_additional_rrs,omitempty" json:"validate_additional_rrs,omitzero"`
+	// HashAnswerRRs enables probe_dns_answer_hash, an FNV-32a hash of the
+	// answer section with TTLs zeroed so content changes are detectable.
+	HashAnswerRRs bool `yaml:"hash_answer_rrs,omitempty" json:"hash_answer_rrs,omitempty"`
+	// HashAuthorityRRs enables probe_dns_authority_hash for the authority section.
+	HashAuthorityRRs bool `yaml:"hash_authority_rrs,omitempty" json:"hash_authority_rrs,omitempty"`
 }
 
 type DNSRRValidator struct {

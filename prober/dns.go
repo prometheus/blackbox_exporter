@@ -15,10 +15,13 @@ package prober
 
 import (
 	"context"
+	"hash/fnv"
 	"log/slog"
 	"net"
 	"regexp"
 	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/miekg/dns"
@@ -279,6 +282,23 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 	probeDNSAdditionalRRSGauge.Set(float64(len(response.Extra)))
 	probeDNSQuerySucceeded.Set(1)
 
+	if module.DNS.HashAnswerRRs {
+		probeDNSAnswerHash := prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "probe_dns_answer_hash",
+			Help: "FNV-32a hash of the DNS answer RRs with TTLs zeroed",
+		})
+		registry.MustRegister(probeDNSAnswerHash)
+		probeDNSAnswerHash.Set(hashRRs(response.Answer))
+	}
+	if module.DNS.HashAuthorityRRs {
+		probeDNSAuthorityHash := prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "probe_dns_authority_hash",
+			Help: "FNV-32a hash of the DNS authority RRs with TTLs zeroed",
+		})
+		registry.MustRegister(probeDNSAuthorityHash)
+		probeDNSAuthorityHash.Set(hashRRs(response.Ns))
+	}
+
 	if qt == dns.TypeSOA {
 		probeDNSSOAGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "probe_dns_serial",
@@ -312,4 +332,25 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 		return false
 	}
 	return true
+}
+
+// hashRRs returns an FNV-32a hash of the RR set. TTLs are zeroed and RRs are
+// sorted so the hash is stable across TTL churn and record order.
+func hashRRs(rrs []dns.RR) float64 {
+	parts := make([]string, 0, len(rrs))
+	for _, rr := range rrs {
+		hdr := rr.Header()
+		origTTL := hdr.Ttl
+		hdr.Ttl = 0
+		parts = append(parts, strings.ToLower(rr.String()))
+		hdr.Ttl = origTTL
+	}
+	sort.Strings(parts)
+
+	h := fnv.New32a()
+	for _, part := range parts {
+		_, _ = h.Write([]byte(part))
+		_, _ = h.Write([]byte{0})
+	}
+	return float64(h.Sum32())
 }

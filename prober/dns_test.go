@@ -24,6 +24,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/promslog"
+	"github.com/stretchr/testify/require"
 
 	"github.com/prometheus/blackbox_exporter/config"
 )
@@ -654,4 +655,74 @@ func TestDNSMetrics(t *testing.T) {
 	}
 
 	checkMetrics(expectedMetrics, mfs, t)
+}
+
+func TestHashRRs(t *testing.T) {
+	mk := func(s string) dns.RR {
+		rr, err := dns.NewRR(s)
+		require.NoError(t, err)
+		return rr
+	}
+
+	a := mk("example.com. 3600 IN A 127.0.0.1")
+	b := mk("example.com. 7200 IN A 127.0.0.2")
+	aOtherTTL := mk("example.com. 1 IN A 127.0.0.1")
+
+	h1 := hashRRs([]dns.RR{a, b})
+	h2 := hashRRs([]dns.RR{b, a})
+	h3 := hashRRs([]dns.RR{aOtherTTL, b})
+	require.Equal(t, h1, h2, "hash must be independent of RR order")
+	require.Equal(t, h1, h3, "hash must ignore TTL differences")
+	require.NotEqual(t, h1, hashRRs([]dns.RR{a}), "different RR sets must hash differently")
+	require.Equal(t, hashRRs(nil), hashRRs([]dns.RR{}), "empty RR sets must hash the same")
+}
+
+func TestDNSAnswerAuthorityHash(t *testing.T) {
+	server, addr := startDNSServer("udp", authoritativeDNSHandler)
+	defer server.Shutdown()
+
+	module := config.Module{
+		Timeout: time.Second,
+		DNS: config.DNSProbe{
+			IPProtocol:         "ip4",
+			IPProtocolFallback: true,
+			QueryName:          "example.com",
+			QueryType:          "A",
+			Recursion:          true,
+			HashAnswerRRs:      true,
+			HashAuthorityRRs:   true,
+		},
+	}
+	registry := prometheus.NewPedanticRegistry()
+	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := ProbeDNS(testCTX, addr.String(), module, registry, promslog.NewNopLogger())
+	require.True(t, result)
+
+	mfs, err := registry.Gather()
+	require.NoError(t, err)
+
+	answer := []dns.RR{
+		mustNewRR(t, "example.com. 3600 IN A 127.0.0.1"),
+	}
+	authority := []dns.RR{
+		mustNewRR(t, "example.com. 7200 IN NS ns1.isp.net."),
+		mustNewRR(t, "example.com. 7200 IN NS ns2.isp.net."),
+	}
+	expectedResults := map[string]float64{
+		"probe_dns_answer_rrs":      1,
+		"probe_dns_authority_rrs":   2,
+		"probe_dns_additional_rrs":  3,
+		"probe_dns_query_succeeded": 1,
+		"probe_dns_answer_hash":     hashRRs(answer),
+		"probe_dns_authority_hash":  hashRRs(authority),
+	}
+	checkRegistryResults(expectedResults, mfs, t)
+}
+
+func mustNewRR(t *testing.T, s string) dns.RR {
+	t.Helper()
+	rr, err := dns.NewRR(s)
+	require.NoError(t, err)
+	return rr
 }
