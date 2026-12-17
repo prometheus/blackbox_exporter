@@ -1,0 +1,11 @@
+modules:
+  http_sigv4_with_basic_auth:
+    prober: http
+    http:
+      basic_auth:
+        username: user
+        password: pass
+      sigv4:
+        region: us-east-1
+        access_key: AKIAEXAMPLE
+        secret_key: secret

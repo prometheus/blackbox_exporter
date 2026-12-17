@@ -46,6 +46,8 @@ import (
 	"github.com/prometheus/common/promslog"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/prometheus/sigv4"
+
 	"github.com/prometheus/blackbox_exporter/config"
 )
 
@@ -825,6 +827,38 @@ func TestBearerToken(t *testing.T) {
 	body := recorder.Body.String()
 	if !result {
 		t.Fatalf("HTTP probe failed, got %s", body)
+	}
+}
+
+func TestHTTPSigV4(t *testing.T) {
+	var gotAuth string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	registry := prometheus.NewRegistry()
+	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := ProbeHTTP(testCTX, ts.URL,
+		config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{
+			IPProtocolFallback: true,
+			SigV4: &sigv4.SigV4Config{
+				Region:      "us-east-1",
+				ServiceName: "s3",
+				AccessKey:   "AKIAEXAMPLE",
+				SecretKey:   "secret",
+			},
+		}}, registry, promslog.NewNopLogger())
+	if !result {
+		t.Fatal("HTTP SigV4 probe failed")
+	}
+	if !strings.HasPrefix(gotAuth, "AWS4-HMAC-SHA256 ") {
+		t.Fatalf("expected SigV4 Authorization header, got %q", gotAuth)
+	}
+	if !strings.Contains(gotAuth, "Credential=AKIAEXAMPLE/") {
+		t.Fatalf("expected access key in Authorization header, got %q", gotAuth)
 	}
 }
 

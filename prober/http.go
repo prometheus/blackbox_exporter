@@ -41,6 +41,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	pconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/version"
+	"github.com/prometheus/sigv4"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/publicsuffix"
@@ -474,6 +475,21 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		if err != nil {
 			logger.Error("Error generating HTTP client without ServerName", "err", err)
 			return false
+		}
+	}
+
+	if httpConfig.SigV4 != nil {
+		client.Transport, err = sigv4.NewSigV4RoundTripper(httpConfig.SigV4, client.Transport)
+		if err != nil {
+			logger.Error("Error creating SigV4 round tripper", "err", err)
+			return false
+		}
+		if noServerName != nil {
+			noServerName, err = sigv4.NewSigV4RoundTripper(httpConfig.SigV4, noServerName)
+			if err != nil {
+				logger.Error("Error creating SigV4 round tripper without ServerName", "err", err)
+				return false
+			}
 		}
 	}
 

@@ -1,0 +1,7 @@
+modules:
+  http_sigv4_access_key_only:
+    prober: http
+    http:
+      sigv4:
+        region: us-east-1
+        access_key: AKIAEXAMPLE
