@@ -240,6 +240,14 @@ regexp: <regex>,
 
 # The query sent in the TCP probe and the expected associated response.
 # "expect" matches a regular expression; it is mutually exclusive with "expect_bytes".
+# By default "expect" reads newline-delimited lines (as with SMTP or IRC).
+# "skip_newline_on_expect" matches "expect" against incoming data without waiting
+# for a line terminator; it requires "expect".
+# "^" matches only at the start of all data read so far, so "^SSH-2.0-" fails
+# when an earlier line came first.
+# To prevent early matching in a case a message arrives in 2 parts, make sure to match
+# a fixed pattern at end of message, e.g. "</message>" for XMPP
+# A read longer than 64KiB fails the probe.
 # "expect_bytes" does exact byte-by-byte match; it is mutually exclusive with "expect".
 # "labels" can define labels which will be exported on metric "probe_expect_info";
 # label names must be unique within a step, non-empty UTF-8, and not start with "__".
@@ -248,6 +256,7 @@ regexp: <regex>,
 # "starttls" upgrades TCP connection to TLS.
 query_response:
   [ - [ [ expect: <string> ],
+        [ skip_newline_on_expect: <boolean | default = false> ],
         [ expect_bytes: <string> ],
         [ labels:
           - [ name: <string>
@@ -280,6 +289,14 @@ tls_config:
 
 # The query sent in the unix socket probe and the expected associated response.
 # "expect" matches a regular expression;
+# By default "expect" reads newline-delimited lines.
+# "skip_newline_on_expect" matches "expect" without waiting for a line terminator;
+# it requires "expect".
+# "^" matches only at the start of all data read so far, so "^SSH-2.0-" fails
+# when an earlier line came first.
+# To prevent early matching in a case a message arrives in 2 parts, make sure to match
+# a fixed pattern at end of message, e.g. "</message>" for XMPP
+# A read longer than 64KiB fails the probe.
 # "expect_bytes" does exact byte-by-byte match, mutually exclusive with "expect".
 # "labels" can define labels which will be exported on metric "probe_expect_info";
 # label names must be unique within a step, non-empty UTF-8, and not start with "__".
@@ -288,6 +305,7 @@ tls_config:
 # "starttls" upgrades connection to TLS.
 query_response:
   [ - [ [ expect: <string> ],
+        [ skip_newline_on_expect: <boolean | default = false> ],
         [ expect_bytes: <string> ],
         [ labels:
           - [ name: <string>

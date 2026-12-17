@@ -356,11 +356,12 @@ type Label struct {
 }
 
 type QueryResponse struct {
-	Expect      Regexp  `yaml:"expect,omitempty" json:"expect,omitzero"`
-	ExpectBytes string  `yaml:"expect_bytes,omitempty" json:"expect_bytes,omitempty"`
-	Labels      []Label `yaml:"labels,omitempty" json:"labels,omitempty"`
-	Send        string  `yaml:"send,omitempty" json:"send,omitempty"`
-	StartTLS    bool    `yaml:"starttls,omitempty" json:"starttls,omitempty"`
+	Expect              Regexp  `yaml:"expect,omitempty" json:"expect,omitzero"`
+	ExpectBytes         string  `yaml:"expect_bytes,omitempty" json:"expect_bytes,omitempty"`
+	SkipNewlineOnExpect bool    `yaml:"skip_newline_on_expect,omitempty" json:"skip_newline_on_expect,omitempty"`
+	Labels              []Label `yaml:"labels,omitempty" json:"labels,omitempty"`
+	Send                string  `yaml:"send,omitempty" json:"send,omitempty"`
+	StartTLS            bool    `yaml:"starttls,omitempty" json:"starttls,omitempty"`
 }
 
 type TCPProbe struct {
@@ -621,6 +622,9 @@ func (s *QueryResponse) UnmarshalYAML(unmarshal func(any) error) error {
 	if s.Expect.Regexp != nil && s.ExpectBytes != "" {
 		return errors.New("expect and expect_bytes are mutually exclusive")
 	}
+	if s.SkipNewlineOnExpect && s.Expect.Regexp == nil {
+		return errors.New("skip_newline_on_expect requires expect")
+	}
 	// TODO(electron0zero): define a proper validate interface for the prober config instead of doing validation here.
 	labelNames := make(map[string]struct{}, len(s.Labels))
 	for _, label := range s.Labels {
@@ -659,6 +663,11 @@ func (s *WebsocketProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	type plain WebsocketProbe
 	if err := unmarshal((*plain)(s)); err != nil {
 		return err
+	}
+	for _, qr := range s.QueryResponse {
+		if qr.SkipNewlineOnExpect {
+			return errors.New("skip_newline_on_expect is not supported for websocket probes")
+		}
 	}
 
 	return s.HTTPClientConfig.Validate()

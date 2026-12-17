@@ -1,0 +1,8 @@
+modules:
+  ws_test:
+    prober: websocket
+    timeout: 5s
+    websocket:
+      query_response:
+        - expect: "^ok"
+          skip_newline_on_expect: true
