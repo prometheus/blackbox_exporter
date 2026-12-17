@@ -201,6 +201,40 @@ func TestDebugParamKeepsFullTrail(t *testing.T) {
 	}
 }
 
+func TestProbeLogLevelNoneSuppressesProcessLogs(t *testing.T) {
+	var process bytes.Buffer
+	cfg := &promslog.Config{Writer: &process}
+	if err := ApplyProbeLogLevel("none", cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, debug := range []bool{false, true} {
+		sl := newScrapeLogger(cfg, "tcp_connect", "127.0.0.1:1", debug)
+		logger := slog.New(sl)
+		logger.Debug("Dialing TCP")
+		logger.Error("Error dialing TCP", "err", "connection refused")
+
+		if process.Len() != 0 {
+			t.Fatalf("process log = %q, want empty", process.String())
+		}
+		if !strings.Contains(sl.buffer.String(), "Error dialing TCP") {
+			t.Fatalf("log buffer = %q, want the probe failure", sl.buffer.String())
+		}
+		if got := strings.Contains(sl.buffer.String(), "Dialing TCP"); got != debug {
+			t.Fatalf("debug log in buffer = %v, want %v", got, debug)
+		}
+	}
+}
+
+func TestProbeLogLevelRejectsUnknown(t *testing.T) {
+	cfg := &promslog.Config{}
+	if err := ApplyProbeLogLevel("loud", cfg); err == nil {
+		t.Fatal("expected an error for an unknown probe log level")
+	}
+	if cfg.Level.String() != "info" {
+		t.Fatalf("level = %q, want the info default left in place", cfg.Level.String())
+	}
+}
+
 func TestTimeoutIsSetCorrectly(t *testing.T) {
 	tests := []struct {
 		inModuleTimeout     time.Duration
