@@ -33,10 +33,15 @@ var PROTOCOLS = [...]string{"udp", "tcp"}
 // startDNSServer starts a DNS server with a given handler function on a random port.
 // Returns the Server object itself as well as the net.Addr corresponding to the server port.
 func startDNSServer(protocol string, handler func(dns.ResponseWriter, *dns.Msg)) (*dns.Server, net.Addr) {
+	// A wildcard listener can get a port another process holds on 127.0.0.1, which then takes the query.
+	return startDNSServerOn("127.0.0.1:0", protocol, handler)
+}
+
+func startDNSServerOn(addr, protocol string, handler func(dns.ResponseWriter, *dns.Msg)) (*dns.Server, net.Addr) {
 	h := dns.NewServeMux()
 	h.HandleFunc(".", handler)
 
-	server := &dns.Server{Addr: ":0", Net: protocol, Handler: h}
+	server := &dns.Server{Addr: addr, Net: protocol, Handler: h}
 	if protocol == "udp" {
 		a, err := net.ResolveUDPAddr(server.Net, server.Addr)
 		if err != nil {
@@ -491,7 +496,8 @@ func TestDNSProtocol(t *testing.T) {
 	}
 
 	for _, protocol := range PROTOCOLS {
-		server, addr := startDNSServer(protocol, recursiveDNSHandler)
+		// The probes reach this server on both ::1 and 127.0.0.1.
+		server, addr := startDNSServerOn(":0", protocol, recursiveDNSHandler)
 		defer server.Shutdown()
 
 		_, port, _ := net.SplitHostPort(addr.String())
