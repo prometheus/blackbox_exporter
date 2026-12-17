@@ -1,5 +1,0 @@
-modules:
-  filter_test:
-    prober: http
-    filter:
-      deny_cidrs: ["::ffff:127.0.0.0/104"]

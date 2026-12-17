@@ -1,5 +1,0 @@
-modules:
-  filter_test:
-    prober: http
-    filter:
-      allow_hosts: ["foo)|(bar"]

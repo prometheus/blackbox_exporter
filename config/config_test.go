@@ -34,6 +34,48 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestLoadConfigFilter(t *testing.T) {
+	sc := NewSafeConfig(prometheus.NewRegistry())
+	if err := sc.ReloadConfig("testdata/blackbox-good.yml", nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	tests := []struct {
+		module   string
+		host     string
+		addr     string
+		rejected bool
+	}{
+		{module: "http_filter_deny", addr: "169.254.169.254:80", rejected: true},
+		{module: "http_filter_deny", addr: "[fe80::1]:80", rejected: true},
+		{module: "http_filter_deny", addr: "192.0.2.1:80"},
+		{module: "tcp_filter_allow", addr: "192.0.2.2:80"},
+		{module: "tcp_filter_allow", addr: "192.0.2.1:80", rejected: true},
+		{module: "tcp_filter_allow", addr: "198.51.100.1:80", rejected: true},
+		{module: "http_filter_hosts", host: "a.example.com"},
+		{module: "http_filter_hosts", host: "example.net"},
+		{module: "http_filter_hosts", host: "admin.example.com", rejected: true},
+		{module: "http_filter_hosts", host: "example.org", rejected: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.module+" "+tc.host+tc.addr, func(t *testing.T) {
+			f := sc.C.Modules[tc.module].Filter.Rules()
+			if f == nil {
+				t.Fatalf("module %s has no filter", tc.module)
+			}
+			var err error
+			if tc.host != "" {
+				err = f.Target(ctx, tc.host)
+			} else {
+				err = f.Dial(ctx, netip.MustParseAddrPort(tc.addr))
+			}
+			if (err != nil) != tc.rejected {
+				t.Fatalf("err = %v, want rejected %v", err, tc.rejected)
+			}
+		})
+	}
+}
+
 func TestGRPCModuleDefaultsWithoutBlock(t *testing.T) {
 	cfg := Config{}
 	err := yaml.Unmarshal([]byte("modules:\n  grpc:\n    prober: grpc\n"), &cfg)
@@ -198,6 +240,7 @@ func TestLoadBadConfigs(t *testing.T) {
 			input: "testdata/invalid-tcp-query-response-label-name.yml",
 			want:  `error parsing config file: invalid query_response label name: "__reserved__"`,
 		},
+		// One file per parse step, so each filter error is also tested through a full config load.
 		{
 			input: "testdata/invalid-filter-field.yml",
 			want:  "error parsing config file: yaml: unmarshal errors:\n  line 5: field deny_cidr not found in type config.filterYAML",
@@ -207,28 +250,12 @@ func TestLoadBadConfigs(t *testing.T) {
 			want:  "error parsing config file: deny_cidrs: \"10.0.0.5\" is not a CIDR, write \"10.0.0.5/32\"",
 		},
 		{
-			input: "testdata/invalid-filter-host-bits.yml",
-			want:  "error parsing config file: allow_cidrs: \"10.0.0.5/8\" has host bits set, write \"10.0.0.0/8\" or \"10.0.0.5/32\"",
-		},
-		{
-			input: "testdata/invalid-filter-ipv4-mapped.yml",
-			want:  "error parsing config file: deny_cidrs: \"::ffff:127.0.0.0/104\" is an IPv4-mapped prefix, write \"127.0.0.0/8\"",
-		},
-		{
-			input: "testdata/invalid-filter-zone.yml",
-			want:  "error parsing config file: deny_cidrs: \"fe80::%lo0/10\" has an IPv6 zone, remove it",
-		},
-		{
 			input: "testdata/invalid-filter-null-entry.yml",
 			want:  "error parsing config file: deny_cidrs: empty entry",
 		},
 		{
 			input: "testdata/invalid-filter-host-regexp.yml",
 			want:  "error parsing config file: deny_hosts: \"(\": error parsing regexp: missing closing ): `(`",
-		},
-		{
-			input: "testdata/invalid-filter-host-anchor.yml",
-			want:  "error parsing config file: allow_hosts: \"foo)|(bar\": error parsing regexp: unexpected ): `foo)|(bar`",
 		},
 		{
 			input: "testdata/invalid-filter-unix.yml",
@@ -428,6 +455,8 @@ modules:
 	}
 }
 
+var deepHost = strings.Repeat("(", 999) + "a" + strings.Repeat(")", 999)
+
 func TestFilterUnmarshal(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -459,6 +488,8 @@ func TestFilterUnmarshal(t *testing.T) {
 		{name: "bad host regexp", input: "deny_hosts: [\"(\"]", wantErr: "deny_hosts: \"(\": error parsing regexp: missing closing ): `(`"},
 		{name: "host escapes anchor", input: "allow_hosts: [\"foo)|(bar\"]", wantErr: "allow_hosts: \"foo)|(bar\": error parsing regexp: unexpected ): `foo)|(bar`"},
 		{name: "unknown field", input: "deny_cidr: [127.0.0.0/8]", wantErr: "yaml: unmarshal errors:\n  line 1: field deny_cidr not found in type config.filterYAML"},
+		// The anchor group adds 1 nesting level, so this entry compiles alone but not anchored.
+		{name: "host too deep once anchored", input: "allow_hosts: ['" + deepHost + "']", wantErr: "allow_hosts: \"" + deepHost + "\": error parsing regexp: expression nests too deeply: `^(?i:" + deepHost + ")$`"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -502,61 +533,50 @@ func TestFilterRules(t *testing.T) {
 	if f := (Filter{}).Rules(); f != nil {
 		t.Fatalf("Rules = %v, want nil without lists", f)
 	}
-	// Each list turns the filter on by itself.
-	for _, tc := range []struct {
-		in   string
-		host string
-		addr string
-	}{
-		{in: "allow_cidrs: [192.0.2.0/24]", addr: "198.51.100.1:80"},
-		{in: "deny_cidrs: [192.0.2.0/24]", addr: "192.0.2.1:80"},
-		{in: "allow_hosts: ['good']", host: "bad"},
-		{in: "deny_hosts: ['bad']", host: "bad"},
-	} {
-		var s Filter
-		if err := yaml.Unmarshal([]byte(tc.in), &s); err != nil {
-			t.Fatal(err)
-		}
-		f := s.Rules()
-		if f == nil {
-			t.Errorf("%s: Rules = nil, want a filter", tc.in)
-			continue
-		}
-		var err error
-		if tc.host != "" {
-			err = f.Target(context.Background(), tc.host)
-		} else {
-			err = f.Dial(context.Background(), netip.MustParseAddrPort(tc.addr))
-		}
-		if err == nil {
-			t.Errorf("%s: %s%s not rejected", tc.in, tc.host, tc.addr)
-		}
-	}
-	var s Filter
-	in := "allow_cidrs: [192.0.2.0/24]\ndeny_cidrs: [192.0.2.1/32]\nallow_hosts: ['.*\\.example\\.com']\ndeny_hosts: ['bad\\.example\\.com']"
-	if err := yaml.Unmarshal([]byte(in), &s); err != nil {
-		t.Fatal(err)
-	}
-	f := s.Rules()
-	ctx := context.Background()
-	for _, tc := range []struct {
+	all := "allow_cidrs: [192.0.2.0/24]\ndeny_cidrs: [192.0.2.1/32]\nallow_hosts: ['.*\\.example\\.com']\ndeny_hosts: ['bad\\.example\\.com']"
+	tests := []struct {
 		name     string
-		err      error
+		in       string
+		host     string
+		addr     string
 		rejected bool
 	}{
-		{name: "allowed host", err: f.Target(ctx, "a.example.com")},
-		{name: "denied host", err: f.Target(ctx, "bad.example.com"), rejected: true},
-		{name: "other host", err: f.Target(ctx, "example.net"), rejected: true},
+		// Each list turns the filter on by itself.
+		{name: "allow_cidrs only", in: "allow_cidrs: [192.0.2.0/24]", addr: "198.51.100.1:80", rejected: true},
+		{name: "deny_cidrs only", in: "deny_cidrs: [192.0.2.0/24]", addr: "192.0.2.1:80", rejected: true},
+		{name: "allow_hosts only", in: "allow_hosts: ['good']", host: "bad", rejected: true},
+		{name: "deny_hosts only", in: "deny_hosts: ['bad']", host: "bad", rejected: true},
+		{name: "second deny_hosts entry", in: "deny_hosts: ['other', 'bad']", host: "bad", rejected: true},
+		{name: "allowed host", in: all, host: "a.example.com"},
+		{name: "denied host", in: all, host: "bad.example.com", rejected: true},
+		{name: "other host", in: all, host: "example.net", rejected: true},
 		// Entries are anchored at both ends and ignore case.
-		{name: "allowed host upper case", err: f.Target(ctx, "A.EXAMPLE.COM")},
-		{name: "allowed host with suffix", err: f.Target(ctx, "a.example.com.evil.org"), rejected: true},
-		{name: "denied host with prefix", err: f.Target(ctx, "notbad.example.com")},
-		{name: "allowed address", err: f.Dial(ctx, netip.MustParseAddrPort("192.0.2.2:80"))},
-		{name: "denied address", err: f.Dial(ctx, netip.MustParseAddrPort("192.0.2.1:80")), rejected: true},
-		{name: "other address", err: f.Dial(ctx, netip.MustParseAddrPort("198.51.100.1:80")), rejected: true},
-	} {
-		if (tc.err != nil) != tc.rejected {
-			t.Errorf("%s: err = %v, want rejected %v", tc.name, tc.err, tc.rejected)
-		}
+		{name: "allowed host upper case", in: all, host: "A.EXAMPLE.COM"},
+		{name: "allowed host with suffix", in: all, host: "a.example.com.evil.org", rejected: true},
+		{name: "denied host with prefix", in: all, host: "notbad.example.com"},
+		{name: "allowed address", in: all, addr: "192.0.2.2:80"},
+		{name: "denied address", in: all, addr: "192.0.2.1:80", rejected: true},
+		{name: "other address", in: all, addr: "198.51.100.1:80", rejected: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var s Filter
+			if err := yaml.Unmarshal([]byte(tc.in), &s); err != nil {
+				t.Fatal(err)
+			}
+			f := s.Rules()
+			if f == nil {
+				t.Fatal("Rules = nil, want a filter")
+			}
+			var err error
+			if tc.host != "" {
+				err = f.Target(context.Background(), tc.host)
+			} else {
+				err = f.Dial(context.Background(), netip.MustParseAddrPort(tc.addr))
+			}
+			if (err != nil) != tc.rejected {
+				t.Fatalf("err = %v, want rejected %v", err, tc.rejected)
+			}
+		})
 	}
 }

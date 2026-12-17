@@ -1,5 +1,0 @@
-modules:
-  filter_test:
-    prober: http
-    filter:
-      deny_cidrs: ["fe80::%lo0/10"]

@@ -517,7 +517,7 @@ func parseCIDRs(field string, ss []*string) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", field, err)
 		}
-		// The filter unmaps addresses, so a mapped prefix would never match.
+		// The filter matches a mapped prefix as IPv4, so ask for the IPv4 form.
 		if p.Addr().Is4In6() && p.Bits() >= 96 {
 			return nil, fmt.Errorf("%s: %q is an IPv4-mapped prefix, write %q", field, s, netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked().String())
 		}
@@ -550,6 +550,7 @@ func parseHosts(field string, ss []*string) ([]Regexp, error) {
 	return rs, nil
 }
 
+// UnmarshalYAML implements the yaml.Unmarshaler interface.
 func (s *Module) UnmarshalYAML(unmarshal func(any) error) error {
 	*s = DefaultModule
 	type plain Module
