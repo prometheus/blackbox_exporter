@@ -42,6 +42,37 @@ func TestGRPCModuleDefaultsWithoutBlock(t *testing.T) {
 	}
 }
 
+func TestDNSModuleEDNSUDPSize(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		wantSize uint16
+	}{
+		{
+			name:     "unset leaves a bare query",
+			input:    "modules:\n  dns:\n    prober: dns\n    dns:\n      query_name: example.com\n",
+			wantSize: 0,
+		},
+		{
+			name:     "explicit size is preserved",
+			input:    "modules:\n  dns:\n    prober: dns\n    dns:\n      query_name: example.com\n      edns_udp_size: 4096\n",
+			wantSize: 4096,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{}
+			err := yaml.Unmarshal([]byte(tt.input), &cfg)
+			if err != nil {
+				t.Fatalf("Error loading config: %v", err)
+			}
+			if cfg.Modules["dns"].DNS.EDNSUDPSize != tt.wantSize {
+				t.Errorf("edns_udp_size = %d, want %d", cfg.Modules["dns"].DNS.EDNSUDPSize, tt.wantSize)
+			}
+		})
+	}
+}
+
 func TestQueryResponseLabels(t *testing.T) {
 	tests := []struct {
 		name   string

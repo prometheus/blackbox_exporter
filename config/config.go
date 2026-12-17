@@ -399,6 +399,7 @@ type DNSProbe struct {
 	QueryClass         string           `yaml:"query_class,omitempty" json:"query_class,omitempty"` // Defaults to IN.
 	QueryName          string           `yaml:"query_name,omitempty" json:"query_name,omitempty"`
 	QueryType          string           `yaml:"query_type,omitempty" json:"query_type,omitempty"`               // Defaults to ANY.
+	EDNSUDPSize        uint16           `yaml:"edns_udp_size,omitempty" json:"edns_udp_size,omitempty"`         // If set, an EDNS0 OPT record is added with this UDP payload size.
 	Recursion          bool             `yaml:"recursion_desired,omitempty" json:"recursion_desired,omitempty"` // Defaults to true.
 	ValidRcodes        []string         `yaml:"valid_rcodes,omitempty" json:"valid_rcodes,omitempty"`           // Defaults to NOERROR.
 	ValidateAnswer     DNSRRValidator   `yaml:"validate_answer_rrs,omitempty" json:"validate_answer_rrs,omitzero"`

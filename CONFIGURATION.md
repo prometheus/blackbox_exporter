@@ -339,6 +339,10 @@ query_name: <string>
 [ query_type: <string> | default = "ANY" ]
 [ query_class: <string> | default = "IN" ]
 
+# If set, an EDNS0 OPT record with this UDP payload size (in bytes) is added
+# to the query, advertising the extended reply size to the server.
+[ edns_udp_size: <int> ]
+
 # Set the recursion desired (RD) flag in the request.
 [ recursion_desired: <boolean> | default = true ]
 
