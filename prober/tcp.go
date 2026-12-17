@@ -14,6 +14,7 @@
 package prober
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -28,7 +29,7 @@ import (
 
 func dialTCP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) (net.Conn, error) {
 	var dialProtocol, dialTarget string
-	dialer := &net.Dialer{}
+	dialer := cmp.Or(customDialer(), &net.Dialer{})
 	targetAddress, port, err := net.SplitHostPort(target)
 	if err != nil {
 		logger.Error("Error splitting target address and port", "err", err)
