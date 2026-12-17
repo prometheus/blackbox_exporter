@@ -149,3 +149,38 @@ modules:
         tls_config:
           cert_file: "/etc/blackbox_exporter/client.crt"
           key_file: "/etc/blackbox_exporter/client.key"
+  http_pinned_public_key_hashes:
+    prober: http
+    timeout: 5s
+    http:
+      pinned_public_key_hashes:
+        - "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
+  tcp_tls_pinned_public_key_hashes:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      tls: true
+      pinned_public_key_hashes:
+        - "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
+  grpc_tls_pinned_public_key_hashes:
+    prober: grpc
+    timeout: 5s
+    grpc:
+      tls: true
+      pinned_public_key_hashes:
+        - "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
+  dns_over_tls_pinned_public_key_hashes:
+    prober: dns
+    timeout: 5s
+    dns:
+      query_name: example.com
+      transport_protocol: tcp
+      dns_over_tls: true
+      pinned_public_key_hashes:
+        - "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
+  websocket_pinned_public_key_hashes:
+    prober: websocket
+    timeout: 5s
+    websocket:
+      pinned_public_key_hashes:
+        - "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
