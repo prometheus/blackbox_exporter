@@ -34,41 +34,61 @@ var PROTOCOLS = [...]string{"udp", "tcp"}
 // Returns the Server object itself as well as the net.Addr corresponding to the server port.
 func startDNSServer(protocol string, handler func(dns.ResponseWriter, *dns.Msg)) (*dns.Server, net.Addr) {
 	// A wildcard listener can get a port another process holds on 127.0.0.1, which then takes the query.
-	return startDNSServerOn("127.0.0.1:0", protocol, handler)
+	server, addr, err := startDNSServerOn("127.0.0.1:0", protocol, handler)
+	if err != nil {
+		panic(err)
+	}
+	return server, addr
 }
 
-func startDNSServerOn(addr, protocol string, handler func(dns.ResponseWriter, *dns.Msg)) (*dns.Server, net.Addr) {
+// startDNSServerOn returns the listen error, so a caller can retry when the port is taken.
+func startDNSServerOn(addr, protocol string, handler func(dns.ResponseWriter, *dns.Msg)) (*dns.Server, net.Addr, error) {
 	h := dns.NewServeMux()
 	h.HandleFunc(".", handler)
 
 	server := &dns.Server{Addr: addr, Net: protocol, Handler: h}
+	var err error
 	if protocol == "udp" {
-		a, err := net.ResolveUDPAddr(server.Net, server.Addr)
-		if err != nil {
-			panic(err)
-		}
-		l, err := net.ListenUDP(server.Net, a)
-		if err != nil {
-			panic(err)
-		}
-		server.PacketConn = l
+		server.PacketConn, err = net.ListenPacket(protocol, addr)
 	} else {
-		a, err := net.ResolveTCPAddr(server.Net, server.Addr)
-		if err != nil {
-			panic(err)
-		}
-		l, err := net.ListenTCP(server.Net, a)
-		if err != nil {
-			panic(err)
-		}
-		server.Listener = l
+		server.Listener, err = net.Listen(protocol, addr)
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	go server.ActivateAndServe()
 
 	if protocol == "tcp" {
-		return server, server.Listener.Addr()
+		return server, server.Listener.Addr(), nil
 	}
-	return server, server.PacketConn.LocalAddr()
+	return server, server.PacketConn.LocalAddr(), nil
+}
+
+// startLoopbackDNSServers serves one port on 127.0.0.1 and ::1, because a wildcard
+// listener can get a port another process holds on 127.0.0.1.
+func startLoopbackDNSServers(t *testing.T, protocol string) string {
+	t.Helper()
+	for range 10 {
+		server4, addr := startDNSServer(protocol, recursiveDNSHandler)
+		_, port, _ := net.SplitHostPort(addr.String())
+		server6, _, err := startDNSServerOn(net.JoinHostPort("::1", port), protocol, recursiveDNSHandler)
+		if err != nil {
+			// Closing the socket stops the server, even if it has not started to serve yet.
+			if protocol == "tcp" {
+				server4.Listener.Close()
+			} else {
+				server4.PacketConn.Close()
+			}
+			continue
+		}
+		t.Cleanup(func() {
+			server4.Shutdown()
+			server6.Shutdown()
+		})
+		return port
+	}
+	t.Fatal("found no port that is free on both 127.0.0.1 and ::1")
+	return ""
 }
 
 func recursiveDNSHandler(w dns.ResponseWriter, r *dns.Msg) {
@@ -496,11 +516,7 @@ func TestDNSProtocol(t *testing.T) {
 	}
 
 	for _, protocol := range PROTOCOLS {
-		// The probes reach this server on both ::1 and 127.0.0.1.
-		server, addr := startDNSServerOn(":0", protocol, recursiveDNSHandler)
-		defer server.Shutdown()
-
-		_, port, _ := net.SplitHostPort(addr.String())
+		port := startLoopbackDNSServers(t, protocol)
 
 		// Prefer IPv6
 		module := config.Module{

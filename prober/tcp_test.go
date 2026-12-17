@@ -1007,3 +1007,22 @@ func TestTCPFilter(t *testing.T) {
 		})
 	})
 }
+
+func TestTCPTLSStopsOnCancel(t *testing.T) {
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	// The server never answers the TLS handshake.
+	target := serveTCP(t, func(net.Conn) { <-done })
+	// The deadline is far, so only the cancel can stop the probe in time.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	module := config.Module{Prober: "tcp", TCP: config.TCPProbe{IPProtocol: "ip4", TLS: true}}
+	if ProbeTCP(ctx, target, module, prometheus.NewRegistry(), promslog.NewNopLogger(), nil) {
+		t.Fatal("probe succeeded against a server that does not answer")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("probe ran %v, want it to stop when its context is canceled", d)
+	}
+}

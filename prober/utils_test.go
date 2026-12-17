@@ -589,38 +589,43 @@ func checkFilterDials(t *testing.T, p filterProbe) {
 	}
 }
 
-// dialRecorder rejects every dial and records it, so a test needs no server.
-type dialRecorder struct {
-	noChecks
-	dials *[]netip.AddrPort
-}
-
-func (f dialRecorder) Dial(_ context.Context, addr netip.AddrPort) error {
-	*f.dials = append(*f.dials, addr)
-	return errors.New("denied")
-}
-
 func TestDialQUIC(t *testing.T) {
 	ips, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip", "localhost")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		host string
-		want netip.AddrPort
+		name string
+		addr string
+		// want is the zero AddrPort for an address that must fail before the filter runs.
+		want    netip.AddrPort
+		wantNet string
 	}{
 		// The default http3 dial prefers IPv4 for a host with both families.
-		{host: "localhost", want: netip.MustParseAddrPort("127.0.0.1:443")},
-		{host: "::1", want: netip.MustParseAddrPort("[::1]:443")},
+		{name: "localhost", addr: "localhost:443", want: netip.MustParseAddrPort("127.0.0.1:443"), wantNet: "udp4"},
+		{name: "::1", addr: "[::1]:443", want: netip.MustParseAddrPort("[::1]:443"), wantNet: "udp6"},
+		{name: "missing port", addr: "localhost"},
+		{name: "named port", addr: "localhost:https"},
+		{name: "port out of range", addr: "localhost:65536"},
 	}
 	for _, tc := range tests {
-		t.Run(tc.host, func(t *testing.T) {
-			var dials []netip.AddrPort
-			if _, err := dialQUIC(context.Background(), dialRecorder{dials: &dials}, net.JoinHostPort(tc.host, "443"), nil, nil); err == nil {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &portFilter{port: 443}
+			_, err := dialQUIC(context.Background(), f, tc.addr, nil, nil)
+			if err == nil {
 				t.Fatal("dialQUIC succeeded past a rejecting filter")
 			}
-			if len(dials) != 1 || dials[0] != tc.want {
-				t.Fatalf("dials = %v, want [%v] (localhost resolves to %v)", dials, tc.want, ips)
+			if !tc.want.IsValid() {
+				if len(f.dials) != 0 {
+					t.Fatalf("dialQUIC ran the filter for %q: %v", tc.addr, f.dials)
+				}
+				return
+			}
+			if len(f.dials) != 1 || f.dials[0] != tc.want {
+				t.Fatalf("dials = %v, want [%v] (localhost resolves to %v)", f.dials, tc.want, ips)
+			}
+			if opErr, ok := errors.AsType[*net.OpError](err); !ok || opErr.Net != tc.wantNet {
+				t.Fatalf("error = %v, want a %s *net.OpError", err, tc.wantNet)
 			}
 		})
 	}
