@@ -1,0 +1,5 @@
+modules:
+  tcp_dialer:
+    prober: tcp
+    dialer:
+      timeout: 1s

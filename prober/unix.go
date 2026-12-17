@@ -29,7 +29,7 @@ import (
 )
 
 func dialUnix(ctx context.Context, target string, module config.Module, _ *prometheus.Registry, logger *slog.Logger) (net.Conn, error) {
-	dialer := &net.Dialer{}
+	dialer := probeDialer(module)
 
 	var conn net.Conn
 	var err error
