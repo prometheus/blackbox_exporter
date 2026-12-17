@@ -509,6 +509,15 @@ func (s *HTTPProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	return nil
 }
 
+// MarshalYAML implements the yaml.Marshaler interface.
+// Sensitive oauth2 endpoint_params values are redacted for /config and probe logs.
+func (s HTTPProbe) MarshalYAML() (any, error) {
+	type plain HTTPProbe
+	out := plain(s)
+	out.HTTPClientConfig = redactHTTPClientConfigSecrets(out.HTTPClientConfig)
+	return out, nil
+}
+
 // UnmarshalYAML implements the yaml.Unmarshaler interface.
 func (s *GRPCProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	*s = DefaultGRPCProbe
@@ -662,6 +671,41 @@ func (s *WebsocketProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	}
 
 	return s.HTTPClientConfig.Validate()
+}
+
+// MarshalYAML implements the yaml.Marshaler interface.
+func (s WebsocketProbe) MarshalYAML() (any, error) {
+	type plain WebsocketProbe
+	out := plain(s)
+	out.HTTPClientConfig = redactHTTPClientConfigSecrets(out.HTTPClientConfig)
+	return out, nil
+}
+
+// sensitiveOAuth2EndpointParams are keys commonly used for secrets in
+// oauth2.endpoint_params (for example the Resource Owner Password Credentials grant).
+var sensitiveOAuth2EndpointParams = map[string]struct{}{
+	"password":         {},
+	"client_secret":    {},
+	"refresh_token":    {},
+	"client_assertion": {},
+}
+
+func redactHTTPClientConfigSecrets(cfg config.HTTPClientConfig) config.HTTPClientConfig {
+	if cfg.OAuth2 == nil || len(cfg.OAuth2.EndpointParams) == 0 || config.MarshalSecretValue {
+		return cfg
+	}
+	oauth2 := *cfg.OAuth2
+	params := make(map[string]string, len(oauth2.EndpointParams))
+	for k, v := range oauth2.EndpointParams {
+		if _, ok := sensitiveOAuth2EndpointParams[strings.ToLower(k)]; ok && v != "" {
+			params[k] = "<secret>"
+			continue
+		}
+		params[k] = v
+	}
+	oauth2.EndpointParams = params
+	cfg.OAuth2 = &oauth2
+	return cfg
 }
 
 // isCompressionAcceptEncodingValid validates the compression +
