@@ -1,0 +1,100 @@
+---
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [master, 'release-*']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  yamllint:
+    name: Yaml lint
+    runs-on: ubuntu-latest
+    container:
+      # Whenever the Go version is updated here, e2e.yml and .promu.yml should also be updated.
+      image: quay.io/prometheus/golang-builder:1.27-base
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make yamllint
+
+  test_go:
+    name: Go tests
+    runs-on: ubuntu-latest
+    container:
+      # Whenever the Go version is updated here, e2e.yml and .promu.yml should also be updated.
+      image: quay.io/prometheus/golang-builder:1.27-base
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: prometheus/promci-setup@55bd31fe92710532260eb57c554f2697363285c5 # v0.2.2
+      - run: make style check_license unused build test
+      - run: git diff --exit-code
+
+  test_ipv6:
+    name: IPv6 tests
+    runs-on: ubuntu-latest
+    env:
+      DOCKER_TEST_IMAGE_NAME: quay.io/prometheus/golang-builder:1.27-base
+      REPO_PATH: github.com/prometheus/blackbox_exporter
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable Docker IPv6
+        run: |
+          cat <<'EOF' | sudo tee /etc/docker/daemon.json
+          {
+            "ipv6": true,
+            "fixed-cidr-v6": "2001:db8:1::/64"
+          }
+          EOF
+          sudo systemctl restart docker
+      - run: docker run --rm -t -v "$(pwd):/app" "${DOCKER_TEST_IMAGE_NAME}" -i "${REPO_PATH}" -T
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        thread: [0, 1, 2, 3]
+    steps:
+      - uses: prometheus/promci/build@872d318d090d73df349cb6ed90aadd072ca478f7 # v0.10.0
+        with:
+          parallelism: 4
+          thread: ${{ matrix.thread }}
+
+  publish_default:
+    name: Publish default branch artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    needs: [yamllint, test_go, test_ipv6, build]
+    if: github.event_name == 'push' && github.event.ref == 'refs/heads/master'
+    steps:
+      - uses: prometheus/promci/publish_main@872d318d090d73df349cb6ed90aadd072ca478f7 # v0.10.0
+        with:
+          docker_hub_password: ${{ secrets.docker_hub_password }}
+          ghcr_io_password: ${{ github.token }}
+          quay_io_password: ${{ secrets.quay_io_password }}
+
+  publish_release:
+    name: Publish release artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    needs: [yamllint, test_go, test_ipv6, build]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: prometheus/promci/publish_release@872d318d090d73df349cb6ed90aadd072ca478f7 # v0.10.0
+        with:
+          docker_hub_password: ${{ secrets.docker_hub_password }}
+          ghcr_io_password: ${{ github.token }}
+          quay_io_password: ${{ secrets.quay_io_password }}
+          github_token: ${{ github.token }}

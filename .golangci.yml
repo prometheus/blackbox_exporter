@@ -1,8 +1,14 @@
 version: "2"
+run:
+  build-tags:
+    - e2e
 linters:
   default: none
   enable:
     - misspell
+    - modernize
+    - nilerr
+    - revive
     - sloglint
     - staticcheck
   exclusions:
@@ -12,14 +18,17 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
-    paths:
-      - third_party$
-      - builtin$
-      - examples$
 formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+    goimports:
+      local-prefixes:
+        - github.com/prometheus/blackbox_exporter
   exclusions:
-    generated: lax
     paths:
-      - third_party$
-      - builtin$
-      - examples$
+      - ^.*\.(pb|y)\.go$

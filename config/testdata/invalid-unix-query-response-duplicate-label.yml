@@ -1,0 +1,11 @@
+modules:
+  unix_test:
+    prober: unix
+    unix:
+      query_response:
+        - expect: "(.*)"
+          labels:
+            - name: version
+              value: "${1}"
+            - name: version
+              value: "other"

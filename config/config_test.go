@@ -14,6 +14,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +28,56 @@ func TestLoadConfig(t *testing.T) {
 	err := sc.ReloadConfig("testdata/blackbox-good.yml", nil)
 	if err != nil {
 		t.Errorf("Error loading config %v: %v", "blackbox.yml", err)
+	}
+}
+
+func TestGRPCModuleDefaultsWithoutBlock(t *testing.T) {
+	cfg := Config{}
+	err := yaml.Unmarshal([]byte("modules:\n  grpc:\n    prober: grpc\n"), &cfg)
+	if err != nil {
+		t.Fatalf("Error loading config: %v", err)
+	}
+	if !cfg.Modules["grpc"].GRPC.IPProtocolFallback {
+		t.Fatal("grpc ip_protocol_fallback default is false, want true")
+	}
+}
+
+func TestQueryResponseLabels(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels []string
+	}{
+		{name: "no labels"},
+		{name: "empty name", labels: []string{""}},
+		{name: "reserved name", labels: []string{"__reserved__"}},
+		{name: "reserved prefix only", labels: []string{"__reserved"}},
+		{name: "invalid UTF-8", labels: []string{"\xff"}},
+		{name: "duplicate name", labels: []string{"version", "other", "version"}},
+		{name: "valid names", labels: []string{"version", "Version", "_", "_private", "版本", "0", "a.b", "a__b"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var labels []Label
+			for _, name := range test.labels {
+				labels = append(labels, Label{Name: name, Value: "${1}"})
+			}
+			input, err := yaml.Marshal(QueryResponse{Labels: labels})
+			if err != nil {
+				t.Fatal(err)
+			}
+			registryErr := prometheus.NewRegistry().Register(prometheus.NewGaugeVec(
+				prometheus.GaugeOpts{Name: "probe_expect_info", Help: "Explicit content matched"},
+				test.labels,
+			))
+			var qr QueryResponse
+			err = yaml.Unmarshal(input, &qr)
+			if (err == nil) != (registryErr == nil) {
+				t.Errorf("UnmarshalYAML() error = %v for labels %q; registry registration error = %v", err, test.labels, registryErr)
+			}
+			if err == nil && !slices.Equal(qr.Labels, labels) {
+				t.Errorf("UnmarshalYAML() labels = %v; want %v", qr.Labels, labels)
+			}
+		})
 	}
 }
 
@@ -127,6 +178,38 @@ func TestLoadBadConfigs(t *testing.T) {
 		{
 			input: "testdata/invalid-http-body-config.yml",
 			want:  `error parsing config file: setting body and body_file both are not allowed`,
+		},
+		{
+			input: "testdata/invalid-tcp-check-revoked-without-tls.yml",
+			want:  `error parsing config file: check_revoked cannot be used when tls is false and no query_response step uses starttls`,
+		},
+		{
+			input: "testdata/invalid-grpc-check-revoked-without-tls.yml",
+			want:  `error parsing config file: check_revoked cannot be used when tls is false`,
+		},
+		{
+			input: "testdata/invalid-unix-query-response-expect-and-expect-bytes.yml",
+			want:  `error parsing config file: expect and expect_bytes are mutually exclusive`,
+		},
+		{
+			input: "testdata/invalid-tcp-query-response-label-name.yml",
+			want:  `error parsing config file: invalid query_response label name: "__reserved__"`,
+		},
+		{
+			input: "testdata/invalid-unix-query-response-duplicate-label.yml",
+			want:  `error parsing config file: duplicate query_response label name: "version"`,
+		},
+		{
+			input: "testdata/invalid-tls-ca-and-ca-file.yml",
+			want:  `error parsing config file: at most one of ca, ca_file & ca_ref must be configured`,
+		},
+		{
+			input: "testdata/invalid-http-oauth2-jwt-bearer-key-and-key-file.yml",
+			want:  `error parsing config file: at most one of oauth2 client_certificate_key, client_certificate_key_file & client_certificate_key_ref must be configured using grant-type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
+		},
+		{
+			input: "testdata/invalid-http-oauth2-jwt-bearer-signature-algorithm.yml",
+			want:  `error parsing config file: valid signature algorithms are RS256, RS384 and RS512`,
 		},
 	}
 	for _, test := range tests {

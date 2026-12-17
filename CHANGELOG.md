@@ -5,8 +5,46 @@ BREAKING CHANGES:
 * [CHANGE]
 * [FEATURE]
 * [ENHANCEMENT]
-* [BUGFIX] `--log.prober=none` suppresses probe logs on stderr, including expected probe failures. The `debug` query parameter still returns them. #1510
-* [BUGFIX] Randomize ICMP Echo ID in probes to avoid SNAT session collisions that could drop replies for some clients.
+* [BUGFIX]
+* [SECURITY]
+
+## 0.30.0 / 2026-12-05
+
+* [FEATURE] Add the `probe_tls_key_exchange_info` metric with a `key_exchange`
+  label. #1755
+* [BUGFIX] HTTP probe: Send a Content-Length instead of a chunked body for
+  regular `body_file` requests. #1712
+* [BUGFIX] Return debug-level logs for `debug=true` probe requests, independent
+  of `--log.prober`. #1737
+* [BUGFIX] Do not decode valid target URLs a second time, which rewrote escapes
+  such as `%2F`, `%26`, `%25` and `+` before probing. #1739
+* [BUGFIX] Drain in-flight probes for up to 30 seconds on SIGTERM or SIGINT
+  instead of exiting immediately. #1741
+* [BUGFIX] Update gorilla/websocket to fix GO-2026-6278 (weak mask key in
+  WebSocket probes). #1744
+* [SECURITY] Update brotli to v1.3.0 to fix GO-2026-6888. #1729 #1750
+
+## 0.29.1 / 2026-10-21
+
+* [SECURITY] Container images: Update CA certificates to distrust "emSign ECC Root CA - G3" and "Comodo AAA Services root" following the compromise of eMudhra intermediate CA private keys.
+* [SECURITY] Build with Go 1.27.3 to fix vulnerabilities in `net/http`, `net/textproto`, `mime/multipart`, `crypto/tls`, `crypto/x509` and `html/template`. `crypto/x509` now rejects the compromised eMudhra intermediates on hosts with an outdated CA store.
+* [SECURITY] Bump golang.org/x/net to v0.61.0 to fix HTTP/2 vulnerabilities (GO-2026-6603, GO-2026-6611, GO-2026-6612, GO-2026-6617). #1710
+* [BUGFIX] Update cel-go to v0.32.0, now imported from `cel.dev/cel-go`. #1697
+* [BUGFIX] Update client_golang to v1.25.0, common to v0.72.1 and brotli to v1.2.6. #1710 #1711
+
+## 0.29.0 / 2026-10-07
+
+* [CHANGE] Reduce log noise #1517
+* [CHANGE] Fail if `prober` config contains invalid value #1521
+* [FEATURE] Add websocket connection prober #1278
+* [FEATURE] Add probe timeout metric #1571
+* [FEATURE] Add tcp and unix prober metric for `tls_cipher_info` #1579
+* [FEATURE] Add CRL certificate revocation checking #1583
+* [ENHANCEMENT] prober: Handle single and double encoded target parameter #1525
+* [ENHANCEMENT] prober: Randomize ICMP echo identifier to avoid SNAT session collision #1537
+* [BUGFIX] Make HTTP scheme parsing case-insensitive #1137
+* [BUGFIX] Return on grpc.NewClient error and propagate probe context- #1557
+* [BUGFIX] prober/unix: Return the TLS-config error instead of a nil error #1629
 
 ## 0.28.0 / 2025-12-04
 

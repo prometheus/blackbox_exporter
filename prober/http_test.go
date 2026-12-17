@@ -33,6 +33,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,7 +67,7 @@ func TestHTTPStatusCodes(t *testing.T) {
 		{200, []int{404}, false},
 	}
 	for i, test := range tests {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(test.StatusCode)
 		}))
 		defer ts.Close()
@@ -96,7 +97,7 @@ func TestValidHTTPVersion(t *testing.T) {
 		{[]string{"HTTP/3.0"}, false},
 	}
 	for i, test := range tests {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		}))
 		defer ts.Close()
 		recorder := httptest.NewRecorder()
@@ -139,7 +140,7 @@ func TestContentLength(t *testing.T) {
 			msg:                    testmsg,
 			contentLength:          len(testmsg),
 			uncompressedBodyLength: len(testmsg),
-			handler: func(w http.ResponseWriter, r *http.Request) {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Add("Content-Encoding", "identity")
 				w.WriteHeader(http.StatusOK)
 				w.Write(testmsg)
@@ -150,7 +151,7 @@ func TestContentLength(t *testing.T) {
 			msg:                    testmsg,
 			contentLength:          len(testmsg),
 			uncompressedBodyLength: len(testmsg),
-			handler: func(w http.ResponseWriter, r *http.Request) {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 				w.Write(testmsg)
 			},
@@ -161,7 +162,7 @@ func TestContentLength(t *testing.T) {
 			msg:                    testmsg,
 			contentLength:          len(testmsg),
 			uncompressedBodyLength: len(testmsg),
-			handler: func(w http.ResponseWriter, r *http.Request) {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Add("Content-Encoding", "xxx")
 				w.WriteHeader(http.StatusOK)
 				w.Write(bytes.Repeat([]byte{'x'}, len(testmsg)))
@@ -174,7 +175,7 @@ func TestContentLength(t *testing.T) {
 			msg:                    notfoundMsg,
 			contentLength:          len(notfoundMsg),
 			uncompressedBodyLength: len(notfoundMsg),
-			handler: func(w http.ResponseWriter, r *http.Request) {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNotFound)
 				// Send something in the body to make sure that this get reported as the content length.
 				w.Write(notfoundMsg)
@@ -192,7 +193,7 @@ func TestContentLength(t *testing.T) {
 				msg:                    msg,
 				contentLength:          len(buf.Bytes()), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(buf.Bytes()), // No decompression.
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "br")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -212,7 +213,7 @@ func TestContentLength(t *testing.T) {
 				msg:                    msg,
 				contentLength:          len(buf.Bytes()), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(buf.Bytes()), // No decompression.
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "deflate")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -231,7 +232,7 @@ func TestContentLength(t *testing.T) {
 				msg:                    msg,
 				contentLength:          len(buf.Bytes()), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(buf.Bytes()), // No decompression.
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "gzip")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -303,7 +304,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 			return testdata{
 				contentLength:          buf.Len(), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(msg),
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "gzip")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -324,7 +325,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 			return testdata{
 				contentLength:          len(buf.Bytes()), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(msg),
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "br")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -346,7 +347,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 			return testdata{
 				contentLength:          len(buf.Bytes()), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(msg),
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "deflate")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -361,7 +362,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 		"identity": {
 			contentLength:          len(testmsg),
 			uncompressedBodyLength: len(testmsg),
-			handler: func(w http.ResponseWriter, r *http.Request) {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Add("Content-Encoding", "identity")
 				w.WriteHeader(http.StatusOK)
 				w.Write(testmsg)
@@ -385,7 +386,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 				expectFailure:          true,
 				contentLength:          buf.Len(), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: 0,
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "gzip")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -407,7 +408,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 				expectFailure:          false,
 				contentLength:          buf.Len(), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(msg),
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "gzip")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -432,7 +433,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 				expectFailure:          false,
 				contentLength:          buf.Len(), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(msg),
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "gzip")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -457,7 +458,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 				expectFailure:          false,
 				contentLength:          buf.Len(), // Content length is the length of the compressed buffer.
 				uncompressedBodyLength: len(msg),
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "gzip")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -482,7 +483,7 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 				expectFailure:          false,
 				contentLength:          buf.Len(),
 				uncompressedBodyLength: buf.Len(), // content won't be uncompressed
-				handler: func(w http.ResponseWriter, r *http.Request) {
+				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Add("Content-Encoding", "gzip")
 					w.WriteHeader(http.StatusOK)
 					w.Write(buf.Bytes())
@@ -533,16 +534,16 @@ func TestHandlingOfCompressionSetting(t *testing.T) {
 }
 
 func TestMaxResponseLength(t *testing.T) {
-	const max = 128
+	const maxLength = 128
 
 	var shortGzippedPayload bytes.Buffer
 	enc := gzip.NewWriter(&shortGzippedPayload)
-	enc.Write(bytes.Repeat([]byte{'A'}, max-1))
+	enc.Write(bytes.Repeat([]byte{'A'}, maxLength-1))
 	enc.Close()
 
 	var longGzippedPayload bytes.Buffer
 	enc = gzip.NewWriter(&longGzippedPayload)
-	enc.Write(bytes.Repeat([]byte{'A'}, max+1))
+	enc.Write(bytes.Repeat([]byte{'A'}, maxLength+1))
 	enc.Close()
 
 	testcases := map[string]struct {
@@ -554,15 +555,15 @@ func TestMaxResponseLength(t *testing.T) {
 		"short": {
 			target: "/short",
 			expectedMetrics: map[string]float64{
-				"probe_http_uncompressed_body_length": float64(max - 1),
-				"probe_http_content_length":           float64(max - 1),
+				"probe_http_uncompressed_body_length": float64(maxLength - 1),
+				"probe_http_content_length":           float64(maxLength - 1),
 			},
 		},
 		"long": {
 			target:        "/long",
 			expectFailure: true,
 			expectedMetrics: map[string]float64{
-				"probe_http_content_length": float64(max + 1),
+				"probe_http_content_length": float64(maxLength + 1),
 			},
 		},
 		"short compressed": {
@@ -570,7 +571,7 @@ func TestMaxResponseLength(t *testing.T) {
 			compression: "gzip",
 			expectedMetrics: map[string]float64{
 				"probe_http_content_length":           float64(shortGzippedPayload.Len()),
-				"probe_http_uncompressed_body_length": float64(max - 1),
+				"probe_http_uncompressed_body_length": float64(maxLength - 1),
 			},
 		},
 		"long compressed": {
@@ -579,7 +580,7 @@ func TestMaxResponseLength(t *testing.T) {
 			expectFailure: true,
 			expectedMetrics: map[string]float64{
 				"probe_http_content_length":           float64(longGzippedPayload.Len()),
-				"probe_http_uncompressed_body_length": max, // it should stop decompressing at max bytes
+				"probe_http_uncompressed_body_length": maxLength, // it should stop decompressing at maxLength bytes
 			},
 		},
 	}
@@ -597,10 +598,10 @@ func TestMaxResponseLength(t *testing.T) {
 			w.Header().Add("Content-Encoding", "gzip")
 
 		case "/long":
-			resp = bytes.Repeat([]byte{'A'}, max+1)
+			resp = bytes.Repeat([]byte{'A'}, maxLength+1)
 
 		case "/short":
-			resp = bytes.Repeat([]byte{'A'}, max-1)
+			resp = bytes.Repeat([]byte{'A'}, maxLength-1)
 
 		default:
 			w.WriteHeader(http.StatusBadRequest)
@@ -626,7 +627,7 @@ func TestMaxResponseLength(t *testing.T) {
 					Timeout: time.Second,
 					HTTP: config.HTTPProbe{
 						IPProtocolFallback: true,
-						BodySizeLimit:      max,
+						BodySizeLimit:      maxLength,
 						HTTPClientConfig:   pconfig.DefaultHTTPClientConfig,
 						Compression:        tc.compression,
 					},
@@ -698,7 +699,6 @@ func TestRedirectNotFollowed(t *testing.T) {
 	if !result {
 		t.Fatalf("Redirect test failed unexpectedly, got %s", body)
 	}
-
 }
 
 // TestRedirectionLimit verifies that the probe stops following
@@ -784,7 +784,7 @@ func TestPost(t *testing.T) {
 }
 
 func TestBasicAuth(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
 	defer ts.Close()
 
@@ -807,7 +807,7 @@ func TestBasicAuth(t *testing.T) {
 }
 
 func TestBearerToken(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
 	defer ts.Close()
 
@@ -829,7 +829,7 @@ func TestBearerToken(t *testing.T) {
 }
 
 func TestFailIfNotSSL(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
 	defer ts.Close()
 
@@ -862,7 +862,7 @@ func (lr *logRecorder) Enabled(ctx context.Context, level slog.Level) bool {
 	return lr.next.Enabled(ctx, level)
 }
 
-func (lr *logRecorder) Handle(ctx context.Context, r slog.Record) error {
+func (lr *logRecorder) Handle(_ context.Context, r slog.Record) error {
 	if lr.msgs == nil {
 		lr.msgs = make(map[string]bool)
 	}
@@ -887,7 +887,9 @@ func TestFailIfNotSSLLogMsg(t *testing.T) {
 		Timeout = time.Second * 10
 	)
 
-	goodServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	logger := promslog.New(&promslog.Config{Writer: io.Discard})
+
+	goodServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer goodServer.Close()
@@ -935,7 +937,7 @@ func TestFailIfNotSSLLogMsg(t *testing.T) {
 		},
 	} {
 		t.Run(title, func(t *testing.T) {
-			recorder := logRecorder{next: promslog.NewNopLogger()}
+			recorder := logRecorder{next: logger}
 			registry := prometheus.NewRegistry()
 			testCTX, cancel := context.WithTimeout(context.Background(), Timeout)
 			defer cancel()
@@ -1021,7 +1023,7 @@ func TestFailIfBodyMatchesCEL(t *testing.T) {
 
 	for name, testcase := range testcases {
 		t.Run(name, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				io.WriteString(w, testcase.respBody)
 			}))
 			defer ts.Close()
@@ -1032,7 +1034,7 @@ func TestFailIfBodyMatchesCEL(t *testing.T) {
 			registry := prometheus.NewRegistry()
 			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			result := ProbeHTTP(testCTX, ts.URL, config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{IPProtocolFallback: true, FailIfBodyJsonMatchesCEL: &celProgram}}, registry, promslog.NewNopLogger())
+			result := ProbeHTTP(testCTX, ts.URL, config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{IPProtocolFallback: true, FailIfBodyJSONMatchesCEL: &celProgram}}, registry, promslog.NewNopLogger())
 			if testcase.expectedResult && !result {
 				t.Fatalf("CEL test failed unexpectedly, got %s", recorder.Body.String())
 			} else if !testcase.expectedResult && result {
@@ -1128,7 +1130,7 @@ func TestFailIfBodyNotMatchesCEL(t *testing.T) {
 
 	for name, testcase := range testcases {
 		t.Run(name, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				io.WriteString(w, testcase.respBody)
 			}))
 			defer ts.Close()
@@ -1139,7 +1141,7 @@ func TestFailIfBodyNotMatchesCEL(t *testing.T) {
 			registry := prometheus.NewRegistry()
 			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			result := ProbeHTTP(testCTX, ts.URL, config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{IPProtocolFallback: true, FailIfBodyJsonNotMatchesCEL: &celProgram}}, registry, promslog.NewNopLogger())
+			result := ProbeHTTP(testCTX, ts.URL, config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{IPProtocolFallback: true, FailIfBodyJSONNotMatchesCEL: &celProgram}}, registry, promslog.NewNopLogger())
 			if testcase.expectedResult && !result {
 				t.Fatalf("CEL test failed unexpectedly, got %s", recorder.Body.String())
 			} else if !testcase.expectedResult && result {
@@ -1196,7 +1198,7 @@ func TestFailIfBodyMatchesRegexp(t *testing.T) {
 
 	for name, testcase := range testcases {
 		t.Run(name, func(t *testing.T) {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				io.WriteString(w, testcase.respBody)
 			}))
 			defer ts.Close()
@@ -1232,7 +1234,7 @@ func TestFailIfBodyMatchesRegexp(t *testing.T) {
 }
 
 func TestFailIfBodyNotMatchesRegexp(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, "Bad news: could not connect to database server")
 	}))
 	defer ts.Close()
@@ -1248,7 +1250,7 @@ func TestFailIfBodyNotMatchesRegexp(t *testing.T) {
 		t.Fatalf("Regexp test succeeded unexpectedly, got %s", body)
 	}
 
-	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, "Download the latest version here")
 	}))
 	defer ts.Close()
@@ -1264,7 +1266,7 @@ func TestFailIfBodyNotMatchesRegexp(t *testing.T) {
 
 	// With multiple regexps configured, verify that any non-matching regexp
 	// causes the probe to fail, but probes succeed when all regexps match.
-	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, "Download the latest version here")
 	}))
 	defer ts.Close()
@@ -1278,7 +1280,7 @@ func TestFailIfBodyNotMatchesRegexp(t *testing.T) {
 		t.Fatalf("Regexp test succeeded unexpectedly, got %s", body)
 	}
 
-	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, "Download the latest version here. Copyright 2015 Test Inc.")
 	}))
 	defer ts.Close()
@@ -1299,19 +1301,19 @@ func TestFailIfHeaderMatchesRegexp(t *testing.T) {
 		Values        []string
 		ShouldSucceed bool
 	}{
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp("text/javascript"), false}, []string{"text/javascript"}, false},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp("text/javascript"), false}, []string{"application/octet-stream"}, true},
-		{config.HeaderMatch{"content-type", config.MustNewRegexp("text/javascript"), false}, []string{"application/octet-stream"}, true},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp(".*"), false}, []string{""}, false},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp(".*"), false}, []string{}, false},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp(".*"), true}, []string{""}, false},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp(".*"), true}, []string{}, true},
-		{config.HeaderMatch{"Set-Cookie", config.MustNewRegexp(".*Domain=\\.example\\.com.*"), false}, []string{"gid=1; Expires=Tue, 19-Mar-2019 20:08:29 GMT; Domain=.example.com; Path=/"}, false},
-		{config.HeaderMatch{"Set-Cookie", config.MustNewRegexp(".*Domain=\\.example\\.com.*"), false}, []string{"zz=4; expires=Mon, 01-Jan-1990 00:00:00 GMT; Domain=www.example.com; Path=/", "gid=1; Expires=Tue, 19-Mar-2019 20:08:29 GMT; Domain=.example.com; Path=/"}, false},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp("text/javascript"), AllowMissing: false}, []string{"text/javascript"}, false},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp("text/javascript"), AllowMissing: false}, []string{"application/octet-stream"}, true},
+		{config.HeaderMatch{Header: "content-type", Regexp: config.MustNewRegexp("text/javascript"), AllowMissing: false}, []string{"application/octet-stream"}, true},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp(".*"), AllowMissing: false}, []string{""}, false},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp(".*"), AllowMissing: false}, []string{}, false},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp(".*"), AllowMissing: true}, []string{""}, false},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp(".*"), AllowMissing: true}, []string{}, true},
+		{config.HeaderMatch{Header: "Set-Cookie", Regexp: config.MustNewRegexp(".*Domain=\\.example\\.com.*"), AllowMissing: false}, []string{"gid=1; Expires=Tue, 19-Mar-2019 20:08:29 GMT; Domain=.example.com; Path=/"}, false},
+		{config.HeaderMatch{Header: "Set-Cookie", Regexp: config.MustNewRegexp(".*Domain=\\.example\\.com.*"), AllowMissing: false}, []string{"zz=4; expires=Mon, 01-Jan-1990 00:00:00 GMT; Domain=www.example.com; Path=/", "gid=1; Expires=Tue, 19-Mar-2019 20:08:29 GMT; Domain=.example.com; Path=/"}, false},
 	}
 
 	for i, test := range tests {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			for _, val := range test.Values {
 				w.Header().Add(test.Rule.Header, val)
 			}
@@ -1348,18 +1350,18 @@ func TestFailIfHeaderNotMatchesRegexp(t *testing.T) {
 		Values        []string
 		ShouldSucceed bool
 	}{
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp("text/javascript"), false}, []string{"text/javascript"}, true},
-		{config.HeaderMatch{"content-type", config.MustNewRegexp("text/javascript"), false}, []string{"text/javascript"}, true},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp("text/javascript"), false}, []string{"application/octet-stream"}, false},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp(".*"), false}, []string{""}, true},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp(".*"), false}, []string{}, false},
-		{config.HeaderMatch{"Content-Type", config.MustNewRegexp(".*"), true}, []string{}, true},
-		{config.HeaderMatch{"Set-Cookie", config.MustNewRegexp(".*Domain=\\.example\\.com.*"), false}, []string{"zz=4; expires=Mon, 01-Jan-1990 00:00:00 GMT; Domain=www.example.com; Path=/"}, false},
-		{config.HeaderMatch{"Set-Cookie", config.MustNewRegexp(".*Domain=\\.example\\.com.*"), false}, []string{"zz=4; expires=Mon, 01-Jan-1990 00:00:00 GMT; Domain=www.example.com; Path=/", "gid=1; Expires=Tue, 19-Mar-2019 20:08:29 GMT; Domain=.example.com; Path=/"}, true},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp("text/javascript"), AllowMissing: false}, []string{"text/javascript"}, true},
+		{config.HeaderMatch{Header: "content-type", Regexp: config.MustNewRegexp("text/javascript"), AllowMissing: false}, []string{"text/javascript"}, true},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp("text/javascript"), AllowMissing: false}, []string{"application/octet-stream"}, false},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp(".*"), AllowMissing: false}, []string{""}, true},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp(".*"), AllowMissing: false}, []string{}, false},
+		{config.HeaderMatch{Header: "Content-Type", Regexp: config.MustNewRegexp(".*"), AllowMissing: true}, []string{}, true},
+		{config.HeaderMatch{Header: "Set-Cookie", Regexp: config.MustNewRegexp(".*Domain=\\.example\\.com.*"), AllowMissing: false}, []string{"zz=4; expires=Mon, 01-Jan-1990 00:00:00 GMT; Domain=www.example.com; Path=/"}, false},
+		{config.HeaderMatch{Header: "Set-Cookie", Regexp: config.MustNewRegexp(".*Domain=\\.example\\.com.*"), AllowMissing: false}, []string{"zz=4; expires=Mon, 01-Jan-1990 00:00:00 GMT; Domain=www.example.com; Path=/", "gid=1; Expires=Tue, 19-Mar-2019 20:08:29 GMT; Domain=.example.com; Path=/"}, true},
 	}
 
 	for i, test := range tests {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			for _, val := range test.Values {
 				w.Header().Add(test.Rule.Header, val)
 			}
@@ -1423,8 +1425,98 @@ func TestHTTPHeaders(t *testing.T) {
 	}
 }
 
+func TestHTTPBodyFileContentLength(t *testing.T) {
+	for _, content := range []string{"hello world", ""} {
+		bodyFile := filepath.Join(t.TempDir(), "body")
+		if err := os.WriteFile(bodyFile, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Servers such as older lighttpd answer 411 to a chunked body.
+			if len(r.TransferEncoding) > 0 {
+				t.Errorf("Unexpected Transfer-Encoding %v for body %q", r.TransferEncoding, content)
+			}
+			if r.ContentLength != int64(len(content)) {
+				t.Errorf("Unexpected Content-Length %d for body %q", r.ContentLength, content)
+			}
+			got, _ := io.ReadAll(r.Body)
+			if string(got) != content {
+				t.Errorf("Unexpected body %q, expected %q", got, content)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		registry := prometheus.NewRegistry()
+		testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		result := ProbeHTTP(testCTX, ts.URL, config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{
+			IPProtocolFallback: true,
+			Method:             http.MethodPost,
+			BodyFile:           bodyFile,
+		}}, registry, promslog.NewNopLogger())
+		cancel()
+		ts.Close()
+		if !result {
+			t.Fatalf("Probe failed unexpectedly for body %q.", content)
+		}
+	}
+}
+
+func multipartBodyHandler(t *testing.T, wantLength int) http.HandlerFunc {
+	return func(_ http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != int64(wantLength) {
+			t.Errorf("Unexpected Content-Length %d, expected %d", r.ContentLength, wantLength)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("Unexpected multipart parse error: %v", err)
+			return
+		}
+		if got := r.MultipartForm.Value["env"]; len(got) != 1 || got[0] != "prod" {
+			t.Errorf("Unexpected env field %q", got)
+		}
+	}
+}
+
+func TestHTTPBodyFileMultipart(t *testing.T) {
+	lf := `--XBOUNDARY
+Content-Disposition: form-data; name="env"
+
+prod
+--XBOUNDARY--
+`
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"lf", lf},
+		{"crlf", strings.ReplaceAll(lf, "\n", "\r\n")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bodyFile := filepath.Join(t.TempDir(), "body.multipart")
+			if err := os.WriteFile(bodyFile, []byte(tt.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ts := httptest.NewServer(multipartBodyHandler(t, len(tt.body)))
+			defer ts.Close()
+
+			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			result := ProbeHTTP(testCTX, ts.URL, config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{
+				IPProtocolFallback: true,
+				Method:             http.MethodPost,
+				Headers:            map[string]string{"Content-Type": "multipart/form-data; boundary=XBOUNDARY"},
+				BodyFile:           bodyFile,
+			}}, prometheus.NewRegistry(), promslog.NewNopLogger())
+			if !result {
+				t.Fatalf("Probe failed unexpectedly.")
+			}
+		})
+	}
+}
+
 func TestFailIfSelfSignedCA(t *testing.T) {
-	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
 	defer ts.Close()
 
@@ -1454,7 +1546,7 @@ func TestFailIfSelfSignedCA(t *testing.T) {
 }
 
 func TestSucceedIfSelfSignedCA(t *testing.T) {
-	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
 	defer ts.Close()
 
@@ -1483,8 +1575,47 @@ func TestSucceedIfSelfSignedCA(t *testing.T) {
 	checkRegistryResults(expectedResults, mfs, t)
 }
 
+func TestHTTPTLSCipherInfoLabels(t *testing.T) {
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
+	ts.TLS = &tls.Config{
+		MinVersion:       tls.VersionTLS12,
+		MaxVersion:       tls.VersionTLS12,
+		CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+		CurvePreferences: []tls.CurveID{tls.CurveP256},
+	}
+	ts.StartTLS()
+	defer ts.Close()
+
+	registry := prometheus.NewRegistry()
+	testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := ProbeHTTP(testCTX, ts.URL,
+		config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{
+			IPProtocolFallback: true,
+			HTTPClientConfig: pconfig.HTTPClientConfig{
+				TLSConfig: pconfig.TLSConfig{InsecureSkipVerify: true},
+			},
+		}}, registry, promslog.NewNopLogger())
+	if !result {
+		t.Fatal("Probe failed unexpectedly")
+	}
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedLabels := map[string]map[string]string{
+		"probe_tls_cipher_info": {
+			"cipher": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+		},
+		"probe_tls_key_exchange_info": {
+			"key_exchange": "CurveP256",
+		},
+	}
+	checkRegistryLabels(expectedLabels, mfs, t)
+}
+
 func TestTLSConfigIsIgnoredForPlainHTTP(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
 	defer ts.Close()
 
@@ -1539,7 +1670,7 @@ func TestHTTPUsesTargetAsTLSServerName(t *testing.T) {
 		panic(fmt.Sprintf("Failed to decode TLS testing keypair: %s\n", err))
 	}
 
-	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
 	ts.TLS = &tls.Config{
 		Certificates: []tls.Certificate{testcert},
@@ -1571,6 +1702,63 @@ func TestHTTPUsesTargetAsTLSServerName(t *testing.T) {
 	}
 }
 
+func TestHTTPCRLUnreachableReportsUnavailable(t *testing.T) {
+	// CRL responder that hangs until the probe context is cancelled,
+	// reproducing a "context deadline exceeded" during the CRL fetch.
+	crlServer := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer crlServer.Close()
+
+	// HTTPS server whose leaf cert points its CRL distribution point at the
+	// hanging responder.
+	ca, caKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test CA", Serial: 1, IsCA: true}, nil, nil)
+	leaf, leafKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test Leaf", Serial: 1234, CRLURL: crlServer.URL}, ca, caKey)
+	serverCert := tls.Certificate{
+		Certificate: [][]byte{leaf.Raw, ca.Raw},
+		PrivateKey:  leafKey,
+	}
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
+	ts.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}}
+	ts.StartTLS()
+	defer ts.Close()
+
+	registry := prometheus.NewRegistry()
+	module := config.Module{
+		Timeout: time.Second,
+		HTTP: config.HTTPProbe{
+			IPProtocol:         "ip4",
+			IPProtocolFallback: true,
+			CheckRevoked:       true,
+			HTTPClientConfig: pconfig.HTTPClientConfig{
+				TLSConfig: pconfig.TLSConfig{InsecureSkipVerify: true},
+			},
+		},
+	}
+
+	// Short probe deadline so the hanging CRL fetch is cancelled by the probe
+	// context — mirroring the production scrape-timeout case.
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	result := ProbeHTTP(ctx, ts.URL, module, registry, promslog.NewNopLogger())
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	val, ok := getMetricWithLabels(mfs, "probe_ssl_crl_available", map[string]string{"subject": "CN=Test Leaf,O=Example Org"})
+	if !ok {
+		t.Fatal("probe_ssl_crl_available is missing after CRL fetch timeout — expected it present with value 0")
+	}
+	if val != 0 {
+		t.Errorf("Expected probe_ssl_crl_available=0 on CRL timeout, got %v", val)
+	}
+	t.Logf("probe success=%v, probe_ssl_crl_available=%v", result, val)
+}
+
 func TestRedirectToTLSHostWorks(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping network dependent test")
@@ -1589,11 +1777,10 @@ func TestRedirectToTLSHostWorks(t *testing.T) {
 	if !result {
 		t.Fatalf("Redirect test failed unexpectedly")
 	}
-
 }
 
 func TestHTTPPhases(t *testing.T) {
-	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
 	defer ts.Close()
 
@@ -1676,7 +1863,7 @@ func TestSkipResolvePhase(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping network dependent test")
 	}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer ts.Close()
@@ -1793,7 +1980,7 @@ func TestBody(t *testing.T) {
 	}
 
 	for i, test := range tests {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			b, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Fatalf("Body test %d failed unexpectedly.", i)
@@ -1812,7 +1999,8 @@ func TestBody(t *testing.T) {
 			ts.URL,
 			config.Module{
 				Timeout: time.Second,
-				HTTP:    test},
+				HTTP:    test,
+			},
 			registry,
 			promslog.NewNopLogger(),
 		)
@@ -1881,7 +2069,7 @@ func TestHTTPParsingScheme(t *testing.T) {
 
 	for name, tc := range testcases {
 		t.Run(name, func(t *testing.T) {
-			ts := tc.serverCreator(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ts := tc.serverCreator(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer ts.Close()
@@ -1966,7 +2154,8 @@ func TestHTTP3ProbeQUIC(t *testing.T) {
 	defer cancel()
 
 	result := ProbeHTTP(testCTX, serverURL,
-		config.Module{Timeout: 5 * time.Second,
+		config.Module{
+			Timeout: 5 * time.Second,
 			HTTP: config.HTTPProbe{
 				IPProtocolFallback: true,
 				UseHTTP3:           true,
@@ -1974,7 +2163,8 @@ func TestHTTP3ProbeQUIC(t *testing.T) {
 				HTTPClientConfig: pconfig.HTTPClientConfig{
 					TLSConfig: pconfig.TLSConfig{InsecureSkipVerify: true},
 				},
-			}}, registry, promslog.NewNopLogger())
+			},
+		}, registry, promslog.NewNopLogger())
 
 	if !result {
 		t.Fatalf("HTTP/3 QUIC probe failed unexpectedly")
@@ -2066,7 +2256,7 @@ func setupHTTP3Server(t *testing.T) (*http3.Server, string) {
 	server := &http3.Server{
 		Addr:      addr,
 		TLSConfig: tlsConfig,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}),
 	}

@@ -27,30 +27,29 @@ import (
 	"strings"
 	"time"
 
-	"github.com/prometheus/blackbox_exporter/config"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/promslog"
 	"go.yaml.in/yaml/v2"
+
+	"github.com/prometheus/blackbox_exporter/config"
 )
 
-var (
-	Probers = map[string]ProbeFn{
-		"http":      ProbeHTTP,
-		"tcp":       ProbeTCP,
-		"icmp":      ProbeICMP,
-		"dns":       ProbeDNS,
-		"grpc":      ProbeGRPC,
-		"unix":      ProbeUnix,
-		"websocket": ProbeWebsocket,
-	}
-)
+var Probers = map[string]ProbeFn{
+	"http":      ProbeHTTP,
+	"tcp":       ProbeTCP,
+	"icmp":      ProbeICMP,
+	"dns":       ProbeDNS,
+	"grpc":      ProbeGRPC,
+	"unix":      ProbeUnix,
+	"websocket": ProbeWebsocket,
+}
 
 func Handler(w http.ResponseWriter, r *http.Request, c *config.Config, logger *slog.Logger, rh *ResultHistory, timeoutOffset float64, params url.Values,
 	moduleUnknownCounter prometheus.Counter,
-	promslogConfig *promslog.Config) {
-
+	promslogConfig *promslog.Config,
+) {
 	if params == nil {
 		params = r.URL.Query()
 	}
@@ -86,6 +85,10 @@ func Handler(w http.ResponseWriter, r *http.Request, c *config.Config, logger *s
 		Name: "probe_duration_seconds",
 		Help: "Returns how long the probe took to complete in seconds",
 	})
+	probeTimeoutGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "probe_timeout_seconds",
+		Help: "Returns how long the probe timeout is in seconds",
+	})
 
 	target := params.Get("target")
 	if target == "" {
@@ -93,9 +96,13 @@ func Handler(w http.ResponseWriter, r *http.Request, c *config.Config, logger *s
 		return
 	}
 
-	decodedTarget, err := url.QueryUnescape(target)
-	if err == nil {
-		target = decodedTarget
+	// Some clients encode the target twice, so decode it once more, but only
+	// if it is not already a URL with a host: escapes in such a URL are part
+	// of it and must reach the probed server unchanged.
+	if u, err := url.Parse(target); err != nil || u.Host == "" {
+		if decodedTarget, err := url.QueryUnescape(target); err == nil {
+			target = decodedTarget
+		}
 	}
 	prober, ok := Probers[module.Prober]
 	if !ok {
@@ -118,7 +125,8 @@ func Handler(w http.ResponseWriter, r *http.Request, c *config.Config, logger *s
 		}
 	}
 
-	sl := newScrapeLogger(promslogConfig, moduleName, target)
+	debug := r.URL.Query().Get("debug") == "true"
+	sl := newScrapeLogger(promslogConfig, moduleName, target, debug)
 	slLogger := slog.New(sl)
 
 	slLogger.Debug("Beginning probe", "probe", module.Prober, "timeout_seconds", timeoutSeconds)
@@ -127,9 +135,11 @@ func Handler(w http.ResponseWriter, r *http.Request, c *config.Config, logger *s
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(probeSuccessGauge)
 	registry.MustRegister(probeDurationGauge)
+	registry.MustRegister(probeTimeoutGauge)
 	success := prober(ctx, target, module, registry, slLogger)
 	duration := time.Since(start).Seconds()
 	probeDurationGauge.Set(duration)
+	probeTimeoutGauge.Set(timeoutSeconds)
 	if success {
 		probeSuccessGauge.Set(1)
 		slLogger.Debug("Probe succeeded", "duration_seconds", duration)
@@ -140,7 +150,7 @@ func Handler(w http.ResponseWriter, r *http.Request, c *config.Config, logger *s
 	debugOutput := DebugOutput(&module, sl.buffer, registry)
 	rh.Add(moduleName, target, debugOutput, success)
 
-	if r.URL.Query().Get("debug") == "true" {
+	if debug {
 		w.Header().Set("Content-Type", "text/plain")
 		w.Write([]byte(debugOutput))
 		return
@@ -174,15 +184,15 @@ type scrapeLogger struct {
 	config       *promslog.Config
 }
 
-// Enabled returns true if both A) the scrapeLogger's internal `next` logger
-// and B) the scrapeLogger's internal `bufferLogger` are enabled at the
+// Enabled returns true if either A) the scrapeLogger's internal `next` logger
+// or B) the scrapeLogger's internal `bufferLogger` is enabled at the
 // provided context/log level, and returns false otherwise. It implements
 // slog.Handler.
 func (sl *scrapeLogger) Enabled(ctx context.Context, level slog.Level) bool {
 	nextEnabled := sl.next.Enabled(ctx, level)
 	bufEnabled := sl.bufferLogger.Enabled(ctx, level)
 
-	return nextEnabled && bufEnabled
+	return nextEnabled || bufEnabled
 }
 
 // Handle writes the provided log record to the internal logger, and then to
@@ -193,8 +203,8 @@ func (sl *scrapeLogger) Handle(ctx context.Context, r slog.Record) error {
 	rec := r.Clone()
 
 	// Scrape logger should only write to next, the "real" logger, if next
-	// is enabled to write at the level the `--log.prober` flag is set to.
-	if sl.next.Enabled(context.Background(), sl.config.Level.Level()) {
+	// is enabled to write at the record's level, since the buffer may be lower.
+	if sl.next.Enabled(ctx, r.Level) {
 		errs = append(errs, sl.next.Handler().Handle(ctx, rec))
 	}
 
@@ -236,21 +246,27 @@ func ApplyProbeLogLevel(level string, cfg *promslog.Config) error {
 	}
 	if strings.EqualFold(strings.TrimSpace(level), "none") {
 		cfg.Writer = io.Discard
-		return cfg.Level.Set("debug")
+		return nil
 	}
 	return cfg.Level.Set(level)
 }
 
-func newScrapeLogger(config *promslog.Config, module string, target string) *scrapeLogger {
+func newScrapeLogger(config *promslog.Config, module, target string, debug bool) *scrapeLogger {
 	// The base logger that will write to stderr like usual.
 	l := promslog.New(config)
 
 	// The buffer logger, which uses the same promslog.Config and writes to
 	// a bytes.Buffer for retrieval when using the `debug` URL param.
+	level := config.Level
+	// A `debug` request buffers debug logs without raising the stderr level.
+	if debug {
+		level = promslog.NewLevel()
+		_ = level.Set("debug")
+	}
 	var buf bytes.Buffer
 	bl := promslog.New(&promslog.Config{
 		Writer: &buf,
-		Level:  config.Level,
+		Level:  level,
 		Format: config.Format,
 		Style:  config.Style,
 	})
@@ -300,7 +316,7 @@ func getTimeout(r *http.Request, module config.Module, offset float64) (timeoutS
 		timeoutSeconds = 120
 	}
 
-	var maxTimeoutSeconds = timeoutSeconds - offset
+	maxTimeoutSeconds := timeoutSeconds - offset
 	if module.Timeout.Seconds() < maxTimeoutSeconds && module.Timeout.Seconds() > 0 || maxTimeoutSeconds < 0 {
 		timeoutSeconds = module.Timeout.Seconds()
 	} else {
