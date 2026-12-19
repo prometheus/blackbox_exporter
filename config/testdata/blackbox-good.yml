@@ -58,6 +58,12 @@ modules:
     timeout: 5s
     icmp:
       preferred_ip_protocol: ip4
+  icmp_max_payload_test:
+    prober: icmp
+    timeout: 5s
+    icmp:
+      preferred_ip_protocol: ip4
+      payload_size: 65507
   dns_test:
     prober: dns
     timeout: 5s
