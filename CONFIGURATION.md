@@ -405,7 +405,8 @@ validate_additional_rrs:
 # requires raw sockets (i.e. root or CAP_NET_RAW on Linux).
 [ dont_fragment: <boolean> | default = false ]
 
-# The size of the payload.
+# The size of the echo payload, in the range [0, 65507]. The packet on the
+# wire is payload_size + 28 bytes for ip4 and payload_size + 48 bytes for ip6.
 [ payload_size: <int> ]
 
 # TTL of outbound packets. Value must be in the range [0, 255]. Can be used

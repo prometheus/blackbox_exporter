@@ -164,6 +164,14 @@ func TestLoadBadConfigs(t *testing.T) {
 			want:  "error parsing config file: \"ttl\" cannot exceed 255",
 		},
 		{
+			input: "testdata/invalid-icmp-payload-negative.yml",
+			want:  "error parsing config file: \"payload_size\" cannot be negative",
+		},
+		{
+			input: "testdata/invalid-icmp-payload-overflow.yml",
+			want:  "error parsing config file: \"payload_size\" cannot exceed 65507",
+		},
+		{
 			input: "testdata/invalid-tcp-query-response-regexp.yml",
 			want:  `error parsing config file: "Could not compile regular expression" regexp=":["`,
 		},

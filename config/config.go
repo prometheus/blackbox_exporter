@@ -72,8 +72,11 @@ var (
 	}
 
 	// DefaultICMPProbe set default value for ICMPProbe
-	DefaultICMPTTL   = 64
-	DefaultICMPProbe = ICMPProbe{
+	DefaultICMPTTL = 64
+	// MaxICMPPayloadSize is the largest echo payload that fits in an IPv4
+	// datagram: 65535 minus the 20-byte IPv4 and 8-byte ICMP headers.
+	MaxICMPPayloadSize = 65507
+	DefaultICMPProbe   = ICMPProbe{
 		IPProtocolFallback: true,
 		TTL:                DefaultICMPTTL,
 	}
@@ -601,6 +604,13 @@ func (s *ICMPProbe) UnmarshalYAML(unmarshal func(any) error) error {
 
 	if runtime.GOOS == "windows" && s.DontFragment {
 		return errors.New("\"dont_fragment\" is not supported on windows platforms")
+	}
+
+	if s.PayloadSize < 0 {
+		return errors.New("\"payload_size\" cannot be negative")
+	}
+	if s.PayloadSize > MaxICMPPayloadSize {
+		return fmt.Errorf("\"payload_size\" cannot exceed %d", MaxICMPPayloadSize)
 	}
 
 	if s.TTL < 0 {
