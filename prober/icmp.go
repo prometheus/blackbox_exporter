@@ -60,7 +60,7 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 	var (
 		requestType     icmp.Type
 		replyType       icmp.Type
-		icmpConn        *icmp.PacketConn
+		icmpConn        icmpPacketConn
 		v4RawConn       *ipv4.RawConn
 		hopLimitFlagSet = true
 
@@ -114,20 +114,22 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 
 		if tryUnprivileged {
 			// "udp" here means unprivileged -- not the protocol "udp".
-			icmpConn, err = icmp.ListenPacket("udp6", srcIP.String())
+			c, err := icmp.ListenPacket("udp6", srcIP.String())
 			if err != nil {
 				logger.Debug("Unable to do unprivileged listen on socket, will attempt privileged", "err", err)
 			} else {
+				icmpConn = c
 				privileged = false
 			}
 		}
 
 		if privileged {
-			icmpConn, err = icmp.ListenPacket("ip6:ipv6-icmp", srcIP.String())
+			c, err := listenRawICMP("ip6:ipv6-icmp", srcIP.String(), dstIPAddr, logger)
 			if err != nil {
 				logger.Error("Error listening to socket", "err", err)
 				return
 			}
+			icmpConn = c
 		}
 		defer icmpConn.Close()
 
@@ -152,6 +154,7 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 				return
 			}
 			defer netConn.Close()
+			connectRawICMP(netConn, dstIPAddr, logger)
 
 			v4RawConn, err = ipv4.NewRawConn(netConn)
 			if err != nil {
@@ -166,20 +169,22 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 			}
 		} else {
 			if tryUnprivileged {
-				icmpConn, err = icmp.ListenPacket("udp4", srcIP.String())
+				c, err := icmp.ListenPacket("udp4", srcIP.String())
 				if err != nil {
 					logger.Debug("Unable to do unprivileged listen on socket, will attempt privileged", "err", err)
 				} else {
+					icmpConn = c
 					privileged = false
 				}
 			}
 
 			if privileged {
-				icmpConn, err = icmp.ListenPacket("ip4:icmp", srcIP.String())
+				c, err := listenRawICMP("ip4:icmp", srcIP.String(), dstIPAddr, logger)
 				if err != nil {
 					logger.Error("Error listening to socket", "err", err)
 					return
 				}
+				icmpConn = c
 			}
 			defer icmpConn.Close()
 
