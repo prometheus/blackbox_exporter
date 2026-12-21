@@ -375,8 +375,9 @@ func TestGRPCTLSConnection(t *testing.T) {
 	checkRegistryLabels(expectedLabels, mfs, t)
 
 	expectedResults := map[string]float64{
-		"probe_grpc_ssl":         1,
-		"probe_grpc_status_code": 0,
+		"probe_grpc_ssl":                         1,
+		"probe_grpc_status_code":                 0,
+		"probe_ssl_chain_security_strength_bits": 112,
 	}
 
 	checkRegistryResults(expectedResults, mfs, t)
@@ -644,6 +645,7 @@ func TestGRPCAbsentFailedTLS(t *testing.T) {
 		"probe_ssl_earliest_cert_expiry",
 		"probe_tls_version_info",
 		"probe_ssl_last_chain_info",
+		"probe_ssl_chain_security_strength_bits",
 	}
 
 	checkAbsentMetrics(absentMetrics, mfs, t)
