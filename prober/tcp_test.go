@@ -980,32 +980,40 @@ func TestProbeExpectInfo(t *testing.T) {
 }
 
 func TestTCPFilter(t *testing.T) {
-	t.Run("plain", func(t *testing.T) {
-		addr := serveTCP(t, nil)
-		checkFilterDials(t, filterProbe{
-			probe:  ProbeTCP,
-			target: addr,
-			module: config.Module{Prober: "tcp", TCP: config.TCPProbe{IPProtocol: "ip4"}},
-			ports:  []uint16{addrPort(addr)},
+	tlsServerConfig, err := generateTLSConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainAddr := serveTCP(t, nil)
+	tlsAddr := serveTCP(t, func(c net.Conn) { _ = tls.Server(c, tlsServerConfig).Handshake() })
+
+	tests := []struct {
+		name   string
+		target string
+		tcp    config.TCPProbe
+	}{
+		{
+			name:   "plain",
+			target: plainAddr,
+			tcp:    config.TCPProbe{IPProtocol: "ip4"},
+		},
+		{
+			name:   "tls",
+			target: tlsAddr,
+			tcp:    config.TCPProbe{IPProtocol: "ip4", TLS: true, TLSConfig: pconfig.TLSConfig{InsecureSkipVerify: true}},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			checkFilterDials(t, filterProbe{
+				probe:  ProbeTCP,
+				target: test.target,
+				module: config.Module{Prober: "tcp", TCP: test.tcp},
+				ports:  []uint16{addrPort(test.target)},
+			})
 		})
-	})
-	t.Run("tls", func(t *testing.T) {
-		tlsServerConfig, err := generateTLSConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := serveTCP(t, func(c net.Conn) { _ = tls.Server(c, tlsServerConfig).Handshake() })
-		checkFilterDials(t, filterProbe{
-			probe:  ProbeTCP,
-			target: addr,
-			module: config.Module{Prober: "tcp", TCP: config.TCPProbe{
-				IPProtocol: "ip4",
-				TLS:        true,
-				TLSConfig:  pconfig.TLSConfig{InsecureSkipVerify: true},
-			}},
-			ports: []uint16{addrPort(addr)},
-		})
-	})
+	}
 }
 
 func TestTCPTLSStopsOnCancel(t *testing.T) {

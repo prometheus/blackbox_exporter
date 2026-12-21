@@ -575,46 +575,51 @@ func (f *targetFilter) Dial(context.Context, netip.AddrPort) error {
 }
 
 func TestProbersFilterTarget(t *testing.T) {
-	// Each prober parses its target before the check, so each needs a valid one.
-	targets := map[string]string{"icmp": "127.0.0.1", "websocket": "ws://127.0.0.1:1", "unix": "/nonexistent.sock"}
-	for name, probe := range Probers {
-		t.Run(name, func(t *testing.T) {
-			target, ok := targets[name]
-			if !ok {
-				target = "127.0.0.1:1"
-			}
+	tests := []struct {
+		prober string
+		// target must parse, because each prober parses it before the check.
+		target string
+		// wantHost is the host the filter checks. Empty means the prober skips the filter.
+		wantHost string
+	}{
+		{prober: "http", target: "127.0.0.1:1", wantHost: "127.0.0.1"},
+		{prober: "tcp", target: "127.0.0.1:1", wantHost: "127.0.0.1"},
+		{prober: "icmp", target: "127.0.0.1", wantHost: "127.0.0.1"},
+		{prober: "dns", target: "127.0.0.1:1", wantHost: "127.0.0.1"},
+		{prober: "grpc", target: "127.0.0.1:1", wantHost: "127.0.0.1"},
+		{prober: "websocket", target: "ws://127.0.0.1:1", wantHost: "127.0.0.1"},
+		// Unix probes do not support filters.
+		{prober: "unix", target: "/nonexistent.sock"},
+	}
+	if len(tests) != len(Probers) {
+		t.Fatalf("%d test cases for %d probers, add a case for the new prober", len(tests), len(Probers))
+	}
+
+	for _, test := range tests {
+		t.Run(test.prober, func(t *testing.T) {
 			f := &targetFilter{t: t}
 			registry := prometheus.NewRegistry()
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&logs, nil))
-			if probe(context.Background(), target, config.Module{Prober: name}, registry, logger, f) {
+			if Probers[test.prober](context.Background(), test.target, config.Module{Prober: test.prober}, registry, logger, f) {
 				t.Fatal("probe succeeded with a rejected target")
 			}
-			// Unix probes do not support filters, so they ignore f.
-			if name == "unix" {
-				if f.host != "" {
-					t.Fatalf("unix probe ran the target check with %q", f.host)
-				}
-				mfs, err := registry.Gather()
-				if err != nil {
-					t.Fatal(err)
-				}
-				checkAbsentMetrics([]string{"probe_failed_due_to_filter"}, mfs, t)
-				return
+			if f.host != test.wantHost {
+				t.Errorf("target host = %q, want %q", f.host, test.wantHost)
 			}
+
+			filtered := test.wantHost != ""
 			// Zero-value modules fail for other reasons too, so the log proves the filter stopped the probe.
-			if !strings.Contains(logs.String(), "Target rejected by filter") {
-				t.Fatalf("probe did not fail on the target check, logs:\n%s", logs.String())
-			}
-			if f.host != "127.0.0.1" {
-				t.Fatalf("target host = %q, want 127.0.0.1", f.host)
+			if got := strings.Contains(logs.String(), "Target rejected by filter"); got != filtered {
+				t.Errorf("target rejected log = %v, want %v, logs:\n%s", got, filtered, logs.String())
 			}
 			mfs, err := registry.Gather()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if v, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": name}); !found || v != 1 {
-				t.Fatalf("probe_failed_due_to_filter = %v (found=%v), want 1", v, found)
+			v, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": test.prober})
+			if found != filtered || (found && v != 1) {
+				t.Errorf("probe_failed_due_to_filter = %v (found=%v), want found=%v and 1", v, found, filtered)
 			}
 		})
 	}

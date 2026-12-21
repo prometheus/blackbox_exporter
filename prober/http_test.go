@@ -2285,92 +2285,112 @@ func setupHTTP3Server(t *testing.T) (*http3.Server, string) {
 	return server, serverURL
 }
 
+// http3FilterModule probes the server of setupHTTP3Server.
+var http3FilterModule = config.Module{Prober: "http", HTTP: config.HTTPProbe{
+	IPProtocol:        "ip4",
+	UseHTTP3:          true,
+	ValidHTTPVersions: []string{"HTTP/3.0"},
+	HTTPClientConfig:  pconfig.HTTPClientConfig{TLSConfig: pconfig.TLSConfig{InsecureSkipVerify: true}},
+}}
+
 func TestHTTPFilter(t *testing.T) {
-	t.Run("redirect", func(t *testing.T) {
-		final := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		t.Cleanup(final.Close)
-		first := httptest.NewServer(http.RedirectHandler(final.URL, http.StatusFound))
-		t.Cleanup(first.Close)
-		checkFilterDials(t, filterProbe{
-			probe:  ProbeHTTP,
-			target: first.URL,
-			module: config.Module{Prober: "http", HTTP: config.HTTPProbe{
-				IPProtocol:       "ip4",
-				HTTPClientConfig: pconfig.HTTPClientConfig{FollowRedirects: true},
-			}},
-			ports: []uint16{urlPort(t, first.URL), urlPort(t, final.URL)},
-		})
-	})
-	t.Run("proxy", func(t *testing.T) {
-		proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		t.Cleanup(proxy.Close)
-		proxyURL, err := url.Parse(proxy.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkFilterDials(t, filterProbe{
-			probe:  ProbeHTTP,
+	serve := func(h http.Handler) *httptest.Server {
+		s := httptest.NewServer(h)
+		t.Cleanup(s.Close)
+		return s
+	}
+	empty := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+
+	final := serve(empty)
+	redirect := serve(http.RedirectHandler(final.URL, http.StatusFound))
+
+	proxy := serve(empty)
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	token := serve(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"access_token":"token","token_type":"Bearer"}`)
+	}))
+	target := serve(empty)
+
+	h3, h3URL := setupHTTP3Server(t)
+	t.Cleanup(func() { h3.Close() })
+
+	tests := []struct {
+		name   string
+		target string
+		http   config.HTTPProbe
+		// ports are the dials the filter must see. The deny run rejects the last one.
+		ports     []uint16
+		notDialed []uint16
+	}{
+		{
+			name:   "redirect",
+			target: redirect.URL,
+			http:   config.HTTPProbe{IPProtocol: "ip4", HTTPClientConfig: pconfig.HTTPClientConfig{FollowRedirects: true}},
+			ports:  []uint16{urlPort(t, redirect.URL), urlPort(t, final.URL)},
+		},
+		{
+			name: "proxy",
+			// 192.0.2.1 is TEST-NET-1, so only the proxy can reach it.
 			target: "http://192.0.2.1:9/",
-			module: config.Module{Prober: "http", HTTP: config.HTTPProbe{
-				IPProtocol:       "ip4",
-				HTTPClientConfig: pconfig.HTTPClientConfig{ProxyConfig: pconfig.ProxyConfig{ProxyURL: pconfig.URL{URL: proxyURL}}},
+			http: config.HTTPProbe{IPProtocol: "ip4", HTTPClientConfig: pconfig.HTTPClientConfig{
+				ProxyConfig: pconfig.ProxyConfig{ProxyURL: pconfig.URL{URL: proxyURL}},
 			}},
 			ports:     []uint16{urlPort(t, proxy.URL)},
 			notDialed: []uint16{9},
-		})
-	})
-	t.Run("oauth2", func(t *testing.T) {
-		token := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"access_token":"token","token_type":"Bearer"}`)
-		}))
-		t.Cleanup(token.Close)
-		s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		t.Cleanup(s.Close)
-		checkFilterDials(t, filterProbe{
-			probe:  ProbeHTTP,
-			target: s.URL,
-			module: config.Module{Prober: "http", HTTP: config.HTTPProbe{
-				IPProtocol: "ip4",
-				HTTPClientConfig: pconfig.HTTPClientConfig{OAuth2: &pconfig.OAuth2{
-					ClientID: "id", ClientSecret: "secret", TokenURL: token.URL,
-				}},
+		},
+		{
+			name:   "oauth2",
+			target: target.URL,
+			http: config.HTTPProbe{IPProtocol: "ip4", HTTPClientConfig: pconfig.HTTPClientConfig{
+				OAuth2: &pconfig.OAuth2{ClientID: "id", ClientSecret: "secret", TokenURL: token.URL},
 			}},
-			ports: []uint16{urlPort(t, token.URL), urlPort(t, s.URL)},
-		})
-	})
-	t.Run("http3", func(t *testing.T) {
-		s, serverURL := setupHTTP3Server(t)
-		t.Cleanup(func() { s.Close() })
-		module := config.Module{Prober: "http", HTTP: config.HTTPProbe{
-			IPProtocol:        "ip4",
-			UseHTTP3:          true,
-			ValidHTTPVersions: []string{"HTTP/3.0"},
-			HTTPClientConfig:  pconfig.HTTPClientConfig{TLSConfig: pconfig.TLSConfig{InsecureSkipVerify: true}},
-		}}
-		checkFilterDials(t, filterProbe{
-			probe:  ProbeHTTP,
-			target: serverURL,
-			module: module,
-			ports:  []uint16{urlPort(t, serverURL)},
-		})
+			ports: []uint16{urlPort(t, token.URL), urlPort(t, target.URL)},
+		},
+		{
+			name:   "http3",
+			target: h3URL,
+			http:   http3FilterModule.HTTP,
+			ports:  []uint16{urlPort(t, h3URL)},
+		},
+	}
 
-		// dialQUIC replaces the default http3 dial, which emits these trace events.
-		registry := prometheus.NewRegistry()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if !ProbeHTTP(ctx, serverURL, module, registry, promslog.NewNopLogger(), noChecks{}) {
-			t.Fatal("probe failed")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			checkFilterDials(t, filterProbe{
+				probe:     ProbeHTTP,
+				target:    test.target,
+				module:    config.Module{Prober: "http", HTTP: test.http},
+				ports:     test.ports,
+				notDialed: test.notDialed,
+			})
+		})
+	}
+}
+
+// TestHTTP3FilterPhases checks that dialQUIC, which replaces the default http3 dial, still emits the trace events.
+func TestHTTP3FilterPhases(t *testing.T) {
+	s, serverURL := setupHTTP3Server(t)
+	t.Cleanup(func() { s.Close() })
+
+	registry := prometheus.NewRegistry()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !ProbeHTTP(ctx, serverURL, http3FilterModule, registry, promslog.NewNopLogger(), noChecks{}) {
+		t.Fatal("probe failed")
+	}
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"connect", "tls"} {
+		// A missing start event gives a duration from the zero time, far above the timeout.
+		if v, found := getMetricWithLabels(mfs, "probe_http_duration_seconds", map[string]string{"phase": phase}); !found || v <= 0 || v >= 5 {
+			t.Errorf("phase %s = %v (found=%v), want between 0 and 5", phase, v, found)
 		}
-		mfs, err := registry.Gather()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, phase := range []string{"connect", "tls"} {
-			// A missing start event gives a duration from the zero time, far above the timeout.
-			if v, found := getMetricWithLabels(mfs, "probe_http_duration_seconds", map[string]string{"phase": phase}); !found || v <= 0 || v >= 5 {
-				t.Errorf("phase %s = %v (found=%v), want between 0 and 5", phase, v, found)
-			}
-		}
-	})
+	}
 }

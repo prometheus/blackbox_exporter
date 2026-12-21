@@ -31,8 +31,6 @@ import (
 	"github.com/prometheus/common/promslog"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/health"
-	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/prometheus/blackbox_exporter/config"
 )
@@ -404,116 +402,115 @@ func TestCRLHTTPClientFilterProxy(t *testing.T) {
 
 func TestCRLFilter(t *testing.T) {
 	ca, caKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test CA", Serial: 1, IsCA: true}, nil, nil)
-	crlServer := newCRLServer(t, createCRL(t, ca, caKey, time.Now().Add(-1*time.Hour), time.Now().Add(24*time.Hour)))
+	thisUpdate, nextUpdate := validCRLWindow()
+	crlServer := newCRLServer(t, createCRL(t, ca, caKey, thisUpdate, nextUpdate))
+	crlPort := urlPort(t, crlServer.URL)
 	leaf, leafKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test Leaf", Serial: 1400, CRLURL: crlServer.URL}, ca, caKey)
 	tlsConfig := &tls.Config{Certificates: []tls.Certificate{serverTLSCert(leafKey, leaf, ca)}}
 	clientTLS := pconfig.TLSConfig{InsecureSkipVerify: true}
-	crlPort := urlPort(t, crlServer.URL)
 
-	tests := []struct {
-		name  string
-		setup func(t *testing.T) filterProbe
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	httpServer.TLS = tlsConfig
+	httpServer.StartTLS()
+	t.Cleanup(httpServer.Close)
+
+	tlsAddr := serveTCP(t, func(c net.Conn) { _ = tls.Server(c, tlsConfig).Handshake() })
+
+	startTLSAddr := serveTCP(t, func(c net.Conn) {
+		fmt.Fprintf(c, "220 ESMTP\n")
+		if _, err := fmt.Fscanf(c, "STARTTLS\n"); err != nil {
+			return
+		}
+		fmt.Fprintf(c, "220 Ready\n")
+		_ = tls.Server(c, tlsConfig).Handshake()
+	})
+
+	grpcAddr := serveGRPCHealth(t, grpc.Creds(credentials.NewTLS(tlsConfig)))
+
+	probes := []struct {
+		name   string
+		probe  ProbeFn
+		target string
+		module config.Module
 	}{
 		{
-			name: "http",
-			setup: func(t *testing.T) filterProbe {
-				s := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-				s.TLS = tlsConfig
-				s.StartTLS()
-				t.Cleanup(s.Close)
-				return filterProbe{probe: ProbeHTTP, target: s.URL, module: config.Module{Prober: "http", HTTP: config.HTTPProbe{
-					IPProtocol: "ip4", CheckRevoked: true, HTTPClientConfig: pconfig.HTTPClientConfig{TLSConfig: clientTLS},
-				}}}
-			},
+			name:   "http",
+			probe:  ProbeHTTP,
+			target: httpServer.URL,
+			module: config.Module{Prober: "http", HTTP: config.HTTPProbe{
+				IPProtocol: "ip4", CheckRevoked: true, HTTPClientConfig: pconfig.HTTPClientConfig{TLSConfig: clientTLS},
+			}},
 		},
 		{
-			name: "tcp tls",
-			setup: func(t *testing.T) filterProbe {
-				addr := serveTCP(t, func(c net.Conn) { _ = tls.Server(c, tlsConfig).Handshake() })
-				return filterProbe{probe: ProbeTCP, target: addr, module: config.Module{Prober: "tcp", TCP: config.TCPProbe{
-					IPProtocol: "ip4", TLS: true, TLSConfig: clientTLS, CheckRevoked: true,
-				}}}
-			},
+			name:   "tcp tls",
+			probe:  ProbeTCP,
+			target: tlsAddr,
+			module: config.Module{Prober: "tcp", TCP: config.TCPProbe{
+				IPProtocol: "ip4", TLS: true, TLSConfig: clientTLS, CheckRevoked: true,
+			}},
 		},
 		{
-			name: "tcp starttls",
-			setup: func(t *testing.T) filterProbe {
-				addr := serveTCP(t, func(c net.Conn) {
-					fmt.Fprintf(c, "220 ESMTP\n")
-					if _, err := fmt.Fscanf(c, "STARTTLS\n"); err != nil {
-						return
-					}
-					fmt.Fprintf(c, "220 Ready\n")
-					_ = tls.Server(c, tlsConfig).Handshake()
-				})
-				return filterProbe{probe: ProbeTCP, target: addr, module: config.Module{Prober: "tcp", TCP: config.TCPProbe{
-					IPProtocol: "ip4",
-					QueryResponse: []config.QueryResponse{
-						{Expect: config.MustNewRegexp("^220 ESMTP")},
-						{Send: "STARTTLS"},
-						{Expect: config.MustNewRegexp("^220")},
-						{StartTLS: true},
-					},
-					TLSConfig:    clientTLS,
-					CheckRevoked: true,
-				}}}
-			},
+			name:   "tcp starttls",
+			probe:  ProbeTCP,
+			target: startTLSAddr,
+			module: config.Module{Prober: "tcp", TCP: config.TCPProbe{
+				IPProtocol: "ip4",
+				QueryResponse: []config.QueryResponse{
+					{Expect: config.MustNewRegexp("^220 ESMTP")},
+					{Send: "STARTTLS"},
+					{Expect: config.MustNewRegexp("^220")},
+					{StartTLS: true},
+				},
+				TLSConfig:    clientTLS,
+				CheckRevoked: true,
+			}},
 		},
 		{
-			name: "grpc tls",
-			setup: func(t *testing.T) filterProbe {
-				ln, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				s := grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig)))
-				healthServer := health.NewServer()
-				healthServer.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
-				grpc_health_v1.RegisterHealthServer(s, healthServer)
-				go s.Serve(ln)
-				t.Cleanup(s.Stop)
-				return filterProbe{probe: ProbeGRPC, target: ln.Addr().String(), module: config.Module{Prober: "grpc", GRPC: config.GRPCProbe{
-					PreferredIPProtocol: "ip4", TLS: true, TLSConfig: clientTLS, CheckRevoked: true,
-				}}}
-			},
+			name:   "grpc tls",
+			probe:  ProbeGRPC,
+			target: grpcAddr,
+			module: config.Module{Prober: "grpc", GRPC: config.GRPCProbe{
+				PreferredIPProtocol: "ip4", TLS: true, TLSConfig: clientTLS, CheckRevoked: true,
+			}},
 		},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			p := tc.setup(t)
-			for _, deny := range []bool{false, true} {
-				f := &portFilter{}
-				if deny {
-					f.port = crlPort
-				}
+	filters := []struct {
+		name          string
+		denyPort      uint16
+		wantAvailable float64
+		wantRejected  float64
+	}{
+		{name: "crl allowed", wantAvailable: 1},
+		{name: "crl denied", denyPort: crlPort, wantRejected: 1},
+	}
+
+	for _, p := range probes {
+		for _, fc := range filters {
+			t.Run(p.name+"/"+fc.name, func(t *testing.T) {
+				f := &portFilter{port: fc.denyPort}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
 				registry := prometheus.NewRegistry()
-				ok := p.probe(ctx, p.target, p.module, registry, promslog.NewNopLogger(), f)
-				cancel()
 
 				// A failed CRL fetch does not fail the probe, so check the CRL metric instead.
-				if !ok {
-					t.Fatalf("deny=%v: probe failed", deny)
+				if !p.probe(ctx, p.target, p.module, registry, promslog.NewNopLogger(), f) {
+					t.Fatal("probe failed")
 				}
 				if !f.dialedPorts()[crlPort] {
-					t.Fatalf("deny=%v: filter did not see the CRL fetch to port %d, saw %v", deny, crlPort, f.dials)
+					t.Fatalf("filter did not see the CRL fetch to port %d, saw %v", crlPort, f.dials)
 				}
 				mfs, err := registry.Gather()
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := 1.0
-				if deny {
-					want = 0
+				if val, found := getMetricWithLabels(mfs, "probe_ssl_crl_available", map[string]string{"subject": testLeafSubject}); !found || val != fc.wantAvailable {
+					t.Errorf("probe_ssl_crl_available = %v (found=%v), want %v", val, found, fc.wantAvailable)
 				}
-				if val, found := getMetricWithLabels(mfs, "probe_ssl_crl_available", map[string]string{"subject": "CN=Test Leaf,O=Example Org"}); !found || val != want {
-					t.Fatalf("deny=%v: probe_ssl_crl_available = %v (found=%v), want %v", deny, val, found, want)
+				if val, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": p.module.Prober}); !found || val != fc.wantRejected {
+					t.Errorf("probe_failed_due_to_filter = %v (found=%v), want %v", val, found, fc.wantRejected)
 				}
-				if val, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": p.module.Prober}); !found || val != 1-want {
-					t.Fatalf("deny=%v: probe_failed_due_to_filter = %v (found=%v), want %v", deny, val, found, 1-want)
-				}
-			}
-		})
+			})
+		}
 	}
 }

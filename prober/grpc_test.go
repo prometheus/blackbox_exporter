@@ -649,21 +649,28 @@ func TestGRPCAbsentFailedTLS(t *testing.T) {
 	checkAbsentMetrics(absentMetrics, mfs, t)
 }
 
-func TestGRPCFilter(t *testing.T) {
+// serveGRPCHealth starts a gRPC server whose health service reports SERVING and returns its address.
+func serveGRPCHealth(t *testing.T, opts ...grpc.ServerOption) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := grpc.NewServer()
+	s := grpc.NewServer(opts...)
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
 	grpc_health_v1.RegisterHealthServer(s, healthServer)
 	go s.Serve(ln)
 	t.Cleanup(s.Stop)
+	return ln.Addr().String()
+}
+
+func TestGRPCFilter(t *testing.T) {
+	addr := serveGRPCHealth(t)
 	checkFilterDials(t, filterProbe{
 		probe:  ProbeGRPC,
-		target: ln.Addr().String(),
+		target: addr,
 		module: config.Module{Prober: "grpc", GRPC: config.GRPCProbe{PreferredIPProtocol: "ip4"}},
-		ports:  []uint16{addrPort(ln.Addr().String())},
+		ports:  []uint16{addrPort(addr)},
 	})
 }
