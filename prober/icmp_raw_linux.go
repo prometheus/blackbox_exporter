@@ -14,54 +14,32 @@
 package prober
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net"
-	"strconv"
-	"syscall"
 )
 
-// connectRaw connects the socket of c to dst. Packets are still sent with an
-// explicit destination, which Linux allows on a connected raw socket.
-func connectRaw(c net.PacketConn, dst *net.IPAddr) error {
-	sc, ok := c.(syscall.Conn)
-	if !ok {
-		return errors.New("no access to the socket")
-	}
-	sa, err := rawSockaddr(dst)
-	if err != nil {
-		return err
-	}
-	rc, err := sc.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var cerr error
-	if err := rc.Control(func(fd uintptr) { cerr = syscall.Connect(int(fd), sa) }); err != nil {
-		return err
-	}
-	return cerr
-}
+var (
+	errNoTarget      = errors.New("no target address")
+	errNotPacketConn = errors.New("not a packet connection")
+)
 
-func rawSockaddr(dst *net.IPAddr) (syscall.Sockaddr, error) {
+// dialRawICMP opens a raw ICMP socket bound to src and connected to dst.
+// Linux still accepts an explicit destination on such a socket, which the
+// packages ipv4 and ipv6 use to send with control messages.
+func dialRawICMP(ctx context.Context, network string, src net.IP, dst *net.IPAddr) (net.PacketConn, error) {
 	if dst == nil {
-		return nil, errors.New("no address")
+		return nil, errNoTarget
 	}
-	if ip4 := dst.IP.To4(); ip4 != nil {
-		return &syscall.SockaddrInet4{Addr: [4]byte(ip4)}, nil
+	d := net.Dialer{LocalAddr: &net.IPAddr{IP: src}}
+	c, err := d.DialContext(ctx, network, dst.String())
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", network, err)
 	}
-	ip6 := dst.IP.To16()
-	if ip6 == nil {
-		return nil, errors.New("not an IP address: " + dst.IP.String())
+	pc, ok := c.(net.PacketConn)
+	if !ok {
+		return nil, errors.Join(fmt.Errorf("dial %s: %T: %w", network, c, errNotPacketConn), c.Close())
 	}
-	sa := &syscall.SockaddrInet6{Addr: [16]byte(ip6)}
-	if dst.Zone != "" {
-		if ifi, err := net.InterfaceByName(dst.Zone); err == nil {
-			sa.ZoneId = uint32(ifi.Index)
-		} else if n, nerr := strconv.ParseUint(dst.Zone, 10, 32); nerr == nil {
-			sa.ZoneId = uint32(n)
-		} else {
-			return nil, err
-		}
-	}
-	return sa, nil
+	return pc, nil
 }

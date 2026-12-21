@@ -14,8 +14,12 @@
 package prober
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"time"
 
 	"golang.org/x/net/ipv4"
@@ -32,31 +36,50 @@ type icmpPacketConn interface {
 }
 
 // rawICMPConn is a raw ICMP socket. It is what icmp.ListenPacket returns for
-// "ip4:icmp" and "ip6:ipv6-icmp", but gives access to the socket so that it
-// can be connected to the target.
+// "ip4:icmp" and "ip6:ipv6-icmp", but the socket can be connected to the
+// target.
 type rawICMPConn struct {
 	net.PacketConn
-	p4 *ipv4.PacketConn
-	p6 *ipv6.PacketConn
+
+	// connected is the socket as a writer, if it is connected to the target.
+	connected io.Writer
+	p4        *ipv4.PacketConn
+	p6        *ipv6.PacketConn
 }
 
 func (c *rawICMPConn) IPv4PacketConn() *ipv4.PacketConn { return c.p4 }
 func (c *rawICMPConn) IPv6PacketConn() *ipv6.PacketConn { return c.p6 }
 
-// listenRawICMP opens a raw ICMP socket for a probe of dst.
-func listenRawICMP(network, address string, dst *net.IPAddr, logger *slog.Logger) (*rawICMPConn, error) {
-	c, err := net.ListenPacket(network, address)
+// WriteTo sends b to dst. On a connected socket dst is the address the socket
+// is connected to, and the net package does not accept an address there.
+func (c *rawICMPConn) WriteTo(b []byte, dst net.Addr) (int, error) {
+	if c.connected != nil {
+		return c.connected.Write(b)
+	}
+	return c.PacketConn.WriteTo(b, dst)
+}
+
+// listenRawICMP opens a raw ICMP socket for a probe of dst. The network is
+// "ip4:icmp" or "ip6:ipv6-icmp".
+func listenRawICMP(ctx context.Context, network string, src net.IP, dst *net.IPAddr, logger *slog.Logger) (*rawICMPConn, error) {
+	c, connected, err := openRawICMP(ctx, network, src, dst, logger)
 	if err != nil {
 		return nil, err
 	}
-	connectRawICMP(c, dst, logger)
-	if dst.IP.To4() != nil {
-		return &rawICMPConn{PacketConn: c, p4: ipv4.NewPacketConn(c)}, nil
+	conn := &rawICMPConn{PacketConn: c}
+	if connected {
+		conn.connected, _ = c.(io.Writer)
 	}
-	return &rawICMPConn{PacketConn: c, p6: ipv6.NewPacketConn(c)}, nil
+	if strings.HasPrefix(network, "ip4") {
+		conn.p4 = ipv4.NewPacketConn(c)
+	} else {
+		conn.p6 = ipv6.NewPacketConn(c)
+	}
+	return conn, nil
 }
 
-// connectRawICMP connects a raw ICMP socket to dst where that is supported.
+// openRawICMP opens a raw ICMP socket bound to src, connected to dst where
+// that is supported. It reports whether the socket is connected.
 //
 // The kernel gives a copy of every ICMP packet to every raw ICMP socket that
 // is not connected. With one socket per probe, each probe then reads and
@@ -65,9 +88,19 @@ func listenRawICMP(network, address string, dst *net.IPAddr, logger *slog.Logger
 // from its target. The prober drops packets from any other address anyway,
 // so the result of a probe does not change.
 //
-// A failure is not an error for the probe: the socket works as before.
-func connectRawICMP(c net.PacketConn, dst *net.IPAddr, logger *slog.Logger) {
-	if err := connectRaw(c, dst); err != nil {
-		logger.Debug("Unable to connect raw socket to the target, it will receive all ICMP packets", "err", err)
+// If the socket cannot be connected, for example because there is no route
+// to dst, it is opened as before.
+func openRawICMP(ctx context.Context, network string, src net.IP, dst *net.IPAddr, logger *slog.Logger) (net.PacketConn, bool, error) {
+	c, err := dialRawICMP(ctx, network, src, dst)
+	if err == nil {
+		return c, true, nil
 	}
+	logger.Debug("Unable to connect raw socket to the target, it will receive all ICMP packets", "err", err)
+
+	var lc net.ListenConfig
+	c, err = lc.ListenPacket(ctx, network, src.String())
+	if err != nil {
+		return nil, false, fmt.Errorf("listen %s: %w", network, err)
+	}
+	return c, false, nil
 }

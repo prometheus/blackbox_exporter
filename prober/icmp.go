@@ -124,7 +124,7 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 		}
 
 		if privileged {
-			c, err := listenRawICMP("ip6:ipv6-icmp", srcIP.String(), dstIPAddr, logger)
+			c, err := listenRawICMP(ctx, "ip6:ipv6-icmp", srcIP, dstIPAddr, logger)
 			if err != nil {
 				logger.Error("Error listening to socket", "err", err)
 				return
@@ -148,13 +148,12 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 		if module.ICMP.DontFragment {
 			// If the user has set the don't fragment option we cannot use unprivileged
 			// sockets as it is not possible to set IP header level options.
-			netConn, err := net.ListenPacket("ip4:icmp", srcIP.String())
+			netConn, _, err := openRawICMP(ctx, "ip4:icmp", srcIP, dstIPAddr, logger)
 			if err != nil {
 				logger.Error("Error listening to socket", "err", err)
 				return
 			}
 			defer netConn.Close()
-			connectRawICMP(netConn, dstIPAddr, logger)
 
 			v4RawConn, err = ipv4.NewRawConn(netConn)
 			if err != nil {
@@ -179,7 +178,7 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 			}
 
 			if privileged {
-				c, err := listenRawICMP("ip4:icmp", srcIP.String(), dstIPAddr, logger)
+				c, err := listenRawICMP(ctx, "ip4:icmp", srcIP, dstIPAddr, logger)
 				if err != nil {
 					logger.Error("Error listening to socket", "err", err)
 					return

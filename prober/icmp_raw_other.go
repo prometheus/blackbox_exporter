@@ -16,12 +16,13 @@
 package prober
 
 import (
+	"context"
 	"errors"
 	"net"
 )
 
-// connectRaw is only implemented for Linux. Other systems refuse to send
+// dialRawICMP is only implemented for Linux. Other systems refuse to send
 // with an explicit destination on a connected socket.
-func connectRaw(net.PacketConn, *net.IPAddr) error {
-	return errors.New("not supported on this system")
+func dialRawICMP(context.Context, string, net.IP, *net.IPAddr) (net.PacketConn, error) {
+	return nil, errors.New("connected raw sockets are not supported on this system")
 }
