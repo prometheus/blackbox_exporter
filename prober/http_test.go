@@ -1233,6 +1233,75 @@ func TestFailIfBodyMatchesRegexp(t *testing.T) {
 	}
 }
 
+func TestFailIfBodyRegexpAndCEL(t *testing.T) {
+	testcases := map[string]struct {
+		respBody       string
+		regexp         []string
+		notRegexp      []string
+		celExpression  string
+		expectedResult bool
+	}{
+		"regexp and CEL do not match": {
+			respBody:       `{"foo": "bar"}`,
+			regexp:         []string{"notfound"},
+			celExpression:  "body.foo == 'baz'",
+			expectedResult: true,
+		},
+		"not-matches regexp and CEL do not match": {
+			respBody:       `{"foo": "bar"}`,
+			notRegexp:      []string{"foo"},
+			celExpression:  "body.foo == 'baz'",
+			expectedResult: true,
+		},
+		"regexp matches": {
+			respBody:       `{"foo": "bar"}`,
+			regexp:         []string{"bar"},
+			celExpression:  "body.foo == 'baz'",
+			expectedResult: false,
+		},
+		"CEL matches": {
+			respBody:       `{"foo": "bar"}`,
+			regexp:         []string{"notfound"},
+			celExpression:  "body.foo == 'bar'",
+			expectedResult: false,
+		},
+	}
+
+	for name, testcase := range testcases {
+		t.Run(name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, testcase.respBody)
+			}))
+			defer ts.Close()
+
+			var regexps, notRegexps []config.Regexp
+			for _, r := range testcase.regexp {
+				regexps = append(regexps, config.MustNewRegexp(r))
+			}
+			for _, r := range testcase.notRegexp {
+				notRegexps = append(notRegexps, config.MustNewRegexp(r))
+			}
+
+			celProgram := config.MustNewCELProgram(testcase.celExpression)
+			registry := prometheus.NewRegistry()
+			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			result := ProbeHTTP(testCTX, ts.URL, config.Module{
+				Timeout: time.Second,
+				HTTP: config.HTTPProbe{
+					IPProtocolFallback:         true,
+					FailIfBodyMatchesRegexp:    regexps,
+					FailIfBodyNotMatchesRegexp: notRegexps,
+					FailIfBodyJSONMatchesCEL:   &celProgram,
+				},
+			}, registry, promslog.NewNopLogger())
+			if result != testcase.expectedResult {
+				t.Fatalf("Expected result %v, got %v", testcase.expectedResult, result)
+			}
+		})
+	}
+}
+
 func TestFailIfBodyNotMatchesRegexp(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, "Bad news: could not connect to database server")
