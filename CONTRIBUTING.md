@@ -58,7 +58,12 @@ If `make lint` reports an issue and you think it is a false positive, you can ad
 
 * One concern per PR. No drive-by refactors, renames, reformatting or lint fixes without agreement from a maintainer.
 
-* Fill in the PR template: a title in the form `area: short description`, a short factual description with `Fixes #XXX`, and the `release-notes` block. Use `[BUGFIX]` only if something was broken and `[CHANGE]` for anything existing users can notice. Maintainers write the changelog at release time.
+* Read [the PR template](.github/PULL_REQUEST_TEMPLATE.md) and use it as the PR description. Keep its sections and fill in every one:
+  * A title in the form `area: short description`.
+  * A short factual description with `Fixes #XXX`.
+  * The `release-notes` block. Use `[BUGFIX]` only if something was broken and `[CHANGE]` for anything existing users can notice.
+
+  Maintainers write the changelog at release time.
 
 * Every claim in the description must be verified. "Existing users are unaffected" means you tested it.
 
@@ -108,6 +113,21 @@ blackbox_exporter uses [Go modules](https://golang.org/cmd/go/#hdr-Modules__modu
 ## AI-assisted contributions
 
 * AI tools are allowed but if you're sending a change, you must fully understand and review the change before opening the PR, and the DCO sign-off certifies that you have right to submit the change. Fully automated PRs will be closed.
-* Disclosing AI use with an `Assisted-by: <tool>` commit trailer is encouraged.
+* Disclosing AI use with an `Assisted-by` commit trailer is encouraged. Use a format similar to the [Linux kernel guidelines](https://github.com/torvalds/linux/blob/master/Documentation/process/coding-assistants.rst#attribution):
+
+  ```
+  Assisted-by: AGENT_NAME:MODEL_VERSION [TOOL1] [TOOL2]
+  ```
+
+  * `AGENT_NAME` is the AI tool, framework or harness that you used, for example `Claude`, `Copilot` or `opencode`.
+  * `MODEL_VERSION` is the model version, for example `claude-opus-5-5`.
+  * `[TOOL1] [TOOL2]` are optional analysis tools that you used. Do not list basic tools such as git, go, make or editors.
+
+  Example:
+
+  ```
+  Assisted-by: Claude:claude-opus-5-5
+  ```
+* Never use `Co-authored-by` for an AI tool attribution. A co-author shares the accountability for a commit, and an AI tool cannot accept that accountability.
 * Write the PR description, issue text and review replies yourself.
 * Discussion on issues and PRs is between humans, so don't paste LLM responses.

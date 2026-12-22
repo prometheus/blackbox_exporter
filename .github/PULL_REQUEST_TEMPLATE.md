@@ -1,4 +1,21 @@
 <!--
+A message from the blackbox_exporter Maintainers:
+
+Welcome! We appreciate your interest in the blackbox_exporter project.
+We require that all contributions are submitted by a human, who signs
+off that they wrote or otherwise have the right to submit the code.
+
+We further require that you _understand_ what you are submitting.
+It is a frustrating waste of time every time we find the submitter
+is operating a chatbot with no understanding.
+
+Our contribution guide is explicit about AI-assisted contributions, please read it.
+https://github.com/prometheus/blackbox_exporter/blob/master/CONTRIBUTING.md#ai-assisted-contributions
+https://prometheus.io/docs/guides/contributing/#ai-generated-contributions
+
+-->
+
+<!--
     - Please give your PR a title in the form "area: short description".  For example "prober: adding metric to expose certificate fingerprint info"
 
     - Please sign CNCF's Developer Certificate of Origin and sign-off your commits by adding the -s / --signoff flag to `git commit`. See https://github.com/apps/dco for more information.
