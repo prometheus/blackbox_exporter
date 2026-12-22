@@ -57,4 +57,9 @@ var (
 		Name: "probe_tls_key_exchange_info",
 		Help: helpProbeTLSKeyExchange,
 	}
+
+	probeTLSAlertCodeGaugeOpts = prometheus.GaugeOpts{
+		Name: "probe_tls_alert_code",
+		Help: "TLS alert code received from the server during a failed handshake, or 0 if no alert was received",
+	}
 )
