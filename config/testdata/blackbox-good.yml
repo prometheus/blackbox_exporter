@@ -67,6 +67,12 @@ modules:
       ip_protocol_fallback: false
       validate_answer_rrs:
         fail_if_matches_regexp: [test]
+  dns_over_tls:
+    prober: dns
+    dns:
+      query_name: example.com
+      transport_protocol: tcp
+      dns_over_tls: true
   http_header_match_origin:
     prober: http
     timeout: 5s
