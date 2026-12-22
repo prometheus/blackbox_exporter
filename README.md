@@ -68,7 +68,12 @@ The blackbox_exporter has a primary structured logger that is used for logs rela
 
 The blackbox_exporter also maintains a second, fully independent structured logger that is used specifically for logging related to the probers (`http`, `tcp`, `icmp`, `dns`, `grpc`) and their output.
 The scrape probe logger defaults to `info` level filtering, similar to the primary logger. Prober logs can be controlled with `--log.prober`.
-A probe request with `debug=true` returns that probe's logs at `debug` level, without changing what is written to stderr.
+Valid levels are `debug`, `info`, `warn`, `error`, and `none`.
+The `error` level includes probe failures. Use `none` to suppress all probe logs
+on stderr, including failures.
+
+A probe request with `debug=true` returns that probe's logs at `debug` level,
+without changing what is written to stderr.
 
 > _Note_
 >
