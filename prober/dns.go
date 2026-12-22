@@ -87,8 +87,8 @@ func validRRs(rrs *[]dns.RR, v *config.DNSRRValidator, logger *slog.Logger) bool
 			}
 		}
 	}
-	if len(v.FailIfAllMatchRegexp) > 0 && !allMatch {
-		logger.Error("Not all RRs matched regexp")
+	if len(v.FailIfAllMatchRegexp) > 0 && len(*rrs) > 0 && allMatch {
+		logger.Error("All RRs matched regexp")
 		return false
 	}
 	if len(v.FailIfNoneMatchesRegexp) > 0 && !anyMatch {
