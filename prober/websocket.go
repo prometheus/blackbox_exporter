@@ -15,6 +15,7 @@ package prober
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"log/slog"
 	"net"
@@ -119,6 +120,30 @@ func ProbeWebsocket(ctx context.Context, target string, module config.Module, re
 	if err != nil {
 		logger.Error("Error dialing websocket", "err", err)
 		return false
+	}
+	if len(module.Websocket.QueryResponse) > 0 && ctx.Done() != nil {
+		// Close the TCP connection on cancellation to interrupt reads and writes,
+		// without blocking on sending a TLS close notification.
+		tcpConn := connection.NetConn()
+		if tlsConn, ok := tcpConn.(*tls.Conn); ok {
+			tcpConn = tlsConn.NetConn()
+		}
+		done := make(chan struct{})
+		ctxDone := ctx.Done()
+		go func() {
+			select {
+			case <-ctxDone:
+				tcpConn.Close()
+				<-done
+			case <-done:
+			}
+		}()
+		// Keep watching through connection.Close. The send synchronizes after
+		// the watcher's last transport access before publishing the result.
+		defer func() {
+			done <- struct{}{}
+			success = success && ctx.Err() == nil
+		}()
 	}
 	defer connection.Close()
 
