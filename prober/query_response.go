@@ -112,6 +112,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 		probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(&state)).Set(1)
 		probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(&state).Unix()))
 		probeSSLLastInformation.WithLabelValues(getFingerprint(&state), getSubject(&state), getIssuer(&state), getDNSNames(&state), getSerialNumber(&state)).Set(1)
+		registerChainSecurityStrength(&state, registry)
 		checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
 	}
 
@@ -212,6 +213,7 @@ func probeQueryResponses(ctx context.Context, target string, conn net.Conn, modu
 			probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(&state)).Set(1)
 			probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(&state).Unix()))
 			probeSSLLastInformation.WithLabelValues(getFingerprint(&state), getSubject(&state), getIssuer(&state), getDNSNames(&state), getSerialNumber(&state)).Set(1)
+			registerChainSecurityStrength(&state, registry)
 			checkCRL(ctx, &state, checkRevoked, nil, registry, logger)
 		}
 	}

@@ -1612,6 +1612,12 @@ func TestHTTPTLSCipherInfoLabels(t *testing.T) {
 		},
 	}
 	checkRegistryLabels(expectedLabels, mfs, t)
+
+	// The httptest server certificate has an RSA 2048 key.
+	expectedResults := map[string]float64{
+		"probe_ssl_chain_security_strength_bits": 112,
+	}
+	checkRegistryResults(expectedResults, mfs, t)
 }
 
 func TestTLSConfigIsIgnoredForPlainHTTP(t *testing.T) {

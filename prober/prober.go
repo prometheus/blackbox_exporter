@@ -30,6 +30,7 @@ const (
 	helpProbeTLSInfo              = "Returns the TLS version used or NaN when unknown"
 	helpProbeTLSCipher            = "Returns the TLS cipher negotiated during handshake"
 	helpProbeTLSKeyExchange       = "Returns the TLS key exchange group negotiated during handshake"
+	helpSSLChainSecurityStrength  = "Estimated security strength in bits of the weakest public key in the certificate chain"
 )
 
 var (
@@ -56,5 +57,10 @@ var (
 	probeTLSKeyExchangeGaugeOpts = prometheus.GaugeOpts{
 		Name: "probe_tls_key_exchange_info",
 		Help: helpProbeTLSKeyExchange,
+	}
+
+	sslChainSecurityStrengthGaugeOpts = prometheus.GaugeOpts{
+		Name: "probe_ssl_chain_security_strength_bits",
+		Help: helpSSLChainSecurityStrength,
 	}
 )
