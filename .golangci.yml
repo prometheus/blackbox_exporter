@@ -1,7 +1,11 @@
 version: "2"
+run:
+  build-tags:
+    - e2e
 linters:
   default: none
   enable:
+    - govet
     - misspell
     - modernize
     - nilerr

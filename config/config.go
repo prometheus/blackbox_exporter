@@ -39,6 +39,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/config"
+	"github.com/prometheus/common/model"
 )
 
 var (
@@ -48,6 +49,7 @@ var (
 		TCP:       DefaultTCPProbe,
 		ICMP:      DefaultICMPProbe,
 		DNS:       DefaultDNSProbe,
+		GRPC:      DefaultGRPCProbe,
 		Unix:      DefaultUnixProbe,
 		Websocket: DefaultWebsocketProbe,
 	}
@@ -643,6 +645,17 @@ func (s *QueryResponse) UnmarshalYAML(unmarshal func(any) error) error {
 	}
 	if s.Expect.Regexp != nil && s.ExpectBytes != "" {
 		return errors.New("expect and expect_bytes are mutually exclusive")
+	}
+	// TODO(electron0zero): define a proper validate interface for the prober config instead of doing validation here.
+	labelNames := make(map[string]struct{}, len(s.Labels))
+	for _, label := range s.Labels {
+		if !model.UTF8Validation.IsValidLabelName(label.Name) || strings.HasPrefix(label.Name, model.ReservedLabelPrefix) {
+			return fmt.Errorf("invalid query_response label name: %q", label.Name)
+		}
+		if _, ok := labelNames[label.Name]; ok {
+			return fmt.Errorf("duplicate query_response label name: %q", label.Name)
+		}
+		labelNames[label.Name] = struct{}{}
 	}
 	return nil
 }

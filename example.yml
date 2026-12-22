@@ -57,6 +57,20 @@ modules:
     http:
       method: POST
       body_file: "/files/body.txt"
+  http_post_multipart_body_file:
+    prober: http
+    timeout: 5s
+    http:
+      method: POST
+      headers:
+        Content-Type: "multipart/form-data; boundary=XBOUNDARY"
+      body_file: "/files/body.multipart"
+      # /files/body.multipart, the boundary must match the Content-Type header:
+      #   --XBOUNDARY
+      #   Content-Disposition: form-data; name="env"
+      #
+      #   prod
+      #   --XBOUNDARY--
   http_basic_auth_example:
     prober: http
     timeout: 5s

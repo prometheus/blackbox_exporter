@@ -1462,6 +1462,59 @@ func TestHTTPBodyFileContentLength(t *testing.T) {
 	}
 }
 
+func multipartBodyHandler(t *testing.T, wantLength int) http.HandlerFunc {
+	return func(_ http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != int64(wantLength) {
+			t.Errorf("Unexpected Content-Length %d, expected %d", r.ContentLength, wantLength)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("Unexpected multipart parse error: %v", err)
+			return
+		}
+		if got := r.MultipartForm.Value["env"]; len(got) != 1 || got[0] != "prod" {
+			t.Errorf("Unexpected env field %q", got)
+		}
+	}
+}
+
+func TestHTTPBodyFileMultipart(t *testing.T) {
+	lf := `--XBOUNDARY
+Content-Disposition: form-data; name="env"
+
+prod
+--XBOUNDARY--
+`
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"lf", lf},
+		{"crlf", strings.ReplaceAll(lf, "\n", "\r\n")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bodyFile := filepath.Join(t.TempDir(), "body.multipart")
+			if err := os.WriteFile(bodyFile, []byte(tt.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ts := httptest.NewServer(multipartBodyHandler(t, len(tt.body)))
+			defer ts.Close()
+
+			testCTX, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			result := ProbeHTTP(testCTX, ts.URL, config.Module{Timeout: time.Second, HTTP: config.HTTPProbe{
+				IPProtocolFallback: true,
+				Method:             http.MethodPost,
+				Headers:            map[string]string{"Content-Type": "multipart/form-data; boundary=XBOUNDARY"},
+				BodyFile:           bodyFile,
+			}}, prometheus.NewRegistry(), promslog.NewNopLogger())
+			if !result {
+				t.Fatalf("Probe failed unexpectedly.")
+			}
+		})
+	}
+}
+
 func TestFailIfSelfSignedCA(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 	}))
