@@ -86,7 +86,9 @@ func listenRawICMP(ctx context.Context, network string, src net.IP, dst *net.IPA
 // drops the replies to all other probes, and the cost grows with the square
 // of the number of probes in flight. A connected socket only gets packets
 // from its target. The prober drops packets from any other address anyway,
-// so the result of a probe does not change.
+// so the result of a probe does not change. A connected socket also gets the
+// ICMP errors about requests to its target, such as destination unreachable,
+// as read errors. The prober logs those and keeps waiting for the reply.
 //
 // If the socket cannot be connected, for example because there is no route
 // to dst, it is opened as before.

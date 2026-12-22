@@ -14,11 +14,14 @@
 package prober
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -316,5 +319,180 @@ func BenchmarkRawICMPEcho(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// silentNetnsOrSkip turns off echo replies for the test, so that a probe only
+// gets the ICMP errors the test sends. It only runs in a network namespace of
+// its own, with no interface up but loopback, and where unprivileged ICMP
+// sockets are not allowed, so that probes use raw sockets:
+//
+//	unshare -Urn sh -c 'ip link set lo up && go test ./prober/ -run ProbeICMPError'
+func silentNetnsOrSkip(t *testing.T) {
+	t.Helper()
+	rawICMPOrSkip(t)
+	ifs, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range ifs {
+		if i.Flags&net.FlagUp != 0 && i.Flags&net.FlagLoopback == 0 {
+			t.Skip("not in a network namespace of its own")
+		}
+	}
+	if c, err := icmp.ListenPacket("udp4", "127.0.0.1"); err == nil {
+		c.Close()
+		t.Skip("unprivileged ICMP sockets are allowed, probes would not use raw sockets")
+	}
+	for _, p := range []string{"/proc/sys/net/ipv4/icmp_echo_ignore_all", "/proc/sys/net/ipv6/icmp/echo_ignore_all"} {
+		old, err := os.ReadFile(p)
+		if err != nil {
+			t.Skip(err)
+		}
+		if err := os.WriteFile(p, []byte("1"), 0o644); err != nil {
+			t.Skip(err)
+		}
+		t.Cleanup(func() { _ = os.WriteFile(p, old, 0o644) })
+	}
+}
+
+// innerHeader is the IP header of a packet from src to dst that carries an
+// ICMP message of n bytes, as an ICMP error quotes it.
+func (f icmpFamily) innerHeader(tb testing.TB, src, dst net.IP, n int) []byte {
+	tb.Helper()
+	if f.protocol == protocolICMP {
+		h, err := (&ipv4.Header{Version: 4, Len: ipv4.HeaderLen, TotalLen: ipv4.HeaderLen + n, TTL: 64, Protocol: protocolICMP, Src: src, Dst: dst}).Marshal()
+		if err != nil {
+			tb.Fatal(err)
+		}
+		return h
+	}
+	h := make([]byte, ipv6.HeaderLen)
+	h[0] = 6 << 4
+	h[4], h[5] = byte(n>>8), byte(n)
+	h[6], h[7] = protocolICMPv6, 64
+	copy(h[8:24], src.To16())
+	copy(h[24:40], dst.To16())
+	return h
+}
+
+// rejectEcho waits for an echo request on ln, which is bound to the target,
+// and answers it with an ICMP error of type typ and code that quotes it, as a
+// router or firewall does. If reply is true, an echo reply follows the error.
+func (f icmpFamily) rejectEcho(t *testing.T, ln icmpPacketConn, typ icmp.Type, code int, reply bool) error {
+	b := make([]byte, 1500)
+	for {
+		n, peer, err := f.readFrom(ln, b)
+		if err != nil {
+			return err
+		}
+		m, err := icmp.ParseMessage(f.protocol, b[:n])
+		if err != nil || m.Type != f.request {
+			continue
+		}
+		src := peer.(*net.IPAddr).IP
+		target := net.IP(nil)
+		if a, ok := ln.(*rawICMPConn).LocalAddr().(*net.IPAddr); ok {
+			target = a.IP
+		}
+		quote := append(f.innerHeader(t, src, target, n), b[:min(n, 8)]...)
+		var body icmp.MessageBody = &icmp.DstUnreach{Data: quote}
+		if typ == ipv4.ICMPTypeTimeExceeded || typ == ipv6.ICMPTypeTimeExceeded {
+			body = &icmp.TimeExceeded{Data: quote}
+		}
+		wb, err := (&icmp.Message{Type: typ, Code: code, Body: body}).Marshal(nil)
+		if err != nil {
+			return err
+		}
+		if _, err := ln.WriteTo(wb, peer); err != nil || !reply {
+			return err
+		}
+		m.Type = f.reply
+		if wb, err = m.Marshal(nil); err != nil {
+			return err
+		}
+		_, err = ln.WriteTo(wb, peer)
+		return err
+	}
+}
+
+// TestProbeICMPError checks probes on a connected raw socket that get an
+// ICMP error about a request to the target. The kernel reports the error on
+// every socket connected to the target, not only on the one that sent the
+// request, so the probe keeps waiting for its reply. The error is logged
+// with the timeout, and never at error level.
+func TestProbeICMPError(t *testing.T) {
+	silentNetnsOrSkip(t)
+
+	const timeout = 500 * time.Millisecond
+	tests := []struct {
+		description string
+		family      icmpFamily
+		target      string
+		icmp        config.ICMPProbe
+		errType     icmp.Type // nil sends no error
+		errCode     int
+		reply       bool // an echo reply follows the error
+		logged      bool // the timeout is logged with the ICMP error
+		expected    bool
+	}{
+		{description: "positive: IPv4, administratively prohibited, then a reply", family: familyV4, target: "127.0.0.2", icmp: config.ICMPProbe{IPProtocol: "ip4"}, errType: ipv4.ICMPTypeDestinationUnreachable, errCode: 13, reply: true, expected: true},
+		{description: "positive: IPv4, protocol unreachable, then a reply", family: familyV4, target: "127.0.0.2", icmp: config.ICMPProbe{IPProtocol: "ip4"}, errType: ipv4.ICMPTypeDestinationUnreachable, errCode: 2, reply: true, expected: true},
+		{description: "positive: IPv4 with dont_fragment, fragmentation needed, then a reply", family: familyV4, target: "127.0.0.2", icmp: config.ICMPProbe{IPProtocol: "ip4", DontFragment: true}, errType: ipv4.ICMPTypeDestinationUnreachable, errCode: 4, reply: true, expected: true},
+		{description: "positive: IPv4, time exceeded, then a reply", family: familyV4, target: "127.0.0.2", icmp: config.ICMPProbe{IPProtocol: "ip4"}, errType: ipv4.ICMPTypeTimeExceeded, reply: true, expected: true},
+		{description: "positive: IPv6, administratively prohibited, then a reply", family: familyV6, target: "::1", icmp: config.ICMPProbe{IPProtocol: "ip6"}, errType: ipv6.ICMPTypeDestinationUnreachable, errCode: 1, reply: true, expected: true},
+		{description: "positive: IPv6, port unreachable, then a reply", family: familyV6, target: "::1", icmp: config.ICMPProbe{IPProtocol: "ip6"}, errType: ipv6.ICMPTypeDestinationUnreachable, errCode: 4, reply: true, expected: true},
+		{description: "negative: IPv4, no error and no reply", family: familyV4, target: "127.0.0.2", icmp: config.ICMPProbe{IPProtocol: "ip4"}, expected: false},
+		{description: "negative: IPv4, administratively prohibited, no reply", family: familyV4, target: "127.0.0.2", icmp: config.ICMPProbe{IPProtocol: "ip4"}, errType: ipv4.ICMPTypeDestinationUnreachable, errCode: 13, logged: true, expected: false},
+		{description: "negative: IPv4 with dont_fragment, fragmentation needed, no reply", family: familyV4, target: "127.0.0.2", icmp: config.ICMPProbe{IPProtocol: "ip4", DontFragment: true}, errType: ipv4.ICMPTypeDestinationUnreachable, errCode: 4, logged: true, expected: false},
+		{description: "negative: IPv6, administratively prohibited, no reply", family: familyV6, target: "::1", icmp: config.ICMPProbe{IPProtocol: "ip6"}, errType: ipv6.ICMPTypeDestinationUnreachable, errCode: 1, logged: true, expected: false},
+		{description: "corner: IPv4, host unreachable is a soft error, not reported", family: familyV4, target: "127.0.0.2", icmp: config.ICMPProbe{IPProtocol: "ip4"}, errType: ipv4.ICMPTypeDestinationUnreachable, errCode: 1, expected: false},
+		{description: "corner: IPv6, time exceeded is a soft error, not reported", family: familyV6, target: "::1", icmp: config.ICMPProbe{IPProtocol: "ip6"}, errType: ipv6.ICMPTypeTimeExceeded, expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.description, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+
+			injected := make(chan error, 1)
+			if tc.errType != nil {
+				// Bound to the target, so that it sees the request and its
+				// reply comes from the target.
+				var lc net.ListenConfig
+				c, err := lc.ListenPacket(ctx, tc.family.network, tc.target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ln := &rawICMPConn{PacketConn: c}
+				if tc.family.protocol == protocolICMP {
+					ln.p4 = ipv4.NewPacketConn(c)
+				} else {
+					ln.p6 = ipv6.NewPacketConn(c)
+				}
+				defer ln.Close()
+				if err := ln.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+					t.Fatal(err)
+				}
+				go func() { injected <- tc.family.rejectEcho(t, ln, tc.errType, tc.errCode, tc.reply) }()
+			} else {
+				injected <- nil
+			}
+
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			got := ProbeICMP(ctx, tc.target, config.Module{ICMP: tc.icmp}, prometheus.NewRegistry(), logger)
+			if err := <-injected; err != nil {
+				t.Fatalf("sending the ICMP error: %v", err)
+			}
+			if got != tc.expected {
+				t.Errorf("ProbeICMP = %v, expected %v\n%s", got, tc.expected, logs.String())
+			}
+			if strings.Contains(logs.String(), "level=ERROR") {
+				t.Errorf("logged at error level:\n%s", logs.String())
+			}
+			if logged := strings.Contains(logs.String(), "icmp_err="); logged != tc.logged {
+				t.Errorf("timeout logged with the ICMP error = %v, expected %v\n%s", logged, tc.logged, logs.String())
+			}
+		})
 	}
 }
