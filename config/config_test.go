@@ -196,6 +196,18 @@ func TestLoadBadConfigs(t *testing.T) {
 			want:  `error parsing config file: invalid query_response label name: "__reserved__"`,
 		},
 		{
+			input: "testdata/invalid-tcp-query-response-skip-newline-on-expect-no-expect.yml",
+			want:  `error parsing config file: skip_newline_on_expect requires expect`,
+		},
+		{
+			input: "testdata/invalid-unix-query-response-skip-newline-on-expect-no-expect.yml",
+			want:  `error parsing config file: skip_newline_on_expect requires expect`,
+		},
+		{
+			input: "testdata/invalid-websocket-query-response-skip-newline-on-expect.yml",
+			want:  `error parsing config file: skip_newline_on_expect is not supported for websocket probes`,
+		},
+		{
 			input: "testdata/invalid-unix-query-response-duplicate-label.yml",
 			want:  `error parsing config file: duplicate query_response label name: "version"`,
 		},

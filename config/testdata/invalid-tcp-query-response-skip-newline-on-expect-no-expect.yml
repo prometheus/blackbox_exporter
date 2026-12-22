@@ -1,0 +1,8 @@
+modules:
+  tcp_test:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      query_response:
+        - skip_newline_on_expect: true
+          send: "QUIT"

@@ -104,6 +104,13 @@ modules:
         - expect: "^220"
         - starttls: true
       check_revoked: true
+  tcp_skip_newline_on_expect:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      query_response:
+        - expect: "^SSH-2.0-"
+          skip_newline_on_expect: true
   unix_expect_bytes:
     prober: unix
     timeout: 5s
