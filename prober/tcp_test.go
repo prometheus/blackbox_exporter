@@ -978,3 +978,11 @@ func TestProbeExpectInfo(t *testing.T) {
 	}
 	checkRegistryLabels(expectedLabels, mfs, t)
 }
+
+func TestTCPDialer(t *testing.T) {
+	l := listenCounting(t)
+	r := refusing(l.Addr())
+	module := config.Module{Timeout: 2 * time.Second, TCP: config.TCPProbe{IPProtocol: "ip4"}, Dialer: r.dialer()}
+	ok := ProbeTCP(probeContext(t), l.Addr().String(), module, prometheus.NewRegistry(), promslog.NewNopLogger())
+	assertRefused(t, r, ok, l.accepted.Load())
+}

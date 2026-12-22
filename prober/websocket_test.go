@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	promconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/promslog"
@@ -313,4 +314,12 @@ func TestProbeWebsocket(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestWebsocketDialer(t *testing.T) {
+	l, httpURL := countingHTTPServer(t)
+	r := refusing(l.Addr())
+	module := config.Module{Timeout: 2 * time.Second, Websocket: config.WebsocketProbe{IPProtocol: "ip4"}, Dialer: r.dialer()}
+	ok := ProbeWebsocket(probeContext(t), "ws"+strings.TrimPrefix(httpURL, "http"), module, prometheus.NewRegistry(), promslog.NewNopLogger())
+	assertRefused(t, r, ok, l.accepted.Load())
 }

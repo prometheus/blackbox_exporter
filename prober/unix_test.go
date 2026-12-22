@@ -19,6 +19,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -156,5 +159,28 @@ func TestUnixConnectionFails(t *testing.T) {
 	defer cancel()
 	if ProbeUnix(testCTX, socketPath, config.Module{Unix: config.UnixProbe{}}, registry, promslog.NewNopLogger()) {
 		t.Fatalf("Unix module succeeded, expected failure.")
+	}
+}
+
+// The Unix prober has no IP destination, so this checks only that it dials
+// through the module's dialer, with the network and path net.Dialer passes.
+func TestUnixDialer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var seen []string
+	module := config.Module{Dialer: &net.Dialer{Control: func(network, address string, _ syscall.RawConn) error {
+		seen = append(seen, network+" "+address)
+		return errRefused
+	}}}
+	if ProbeUnix(probeContext(t), path, module, prometheus.NewRegistry(), promslog.NewNopLogger()) {
+		t.Error("probe succeeded, want failure")
+	}
+	if want := []string{"unix " + path}; !slices.Equal(seen, want) {
+		t.Errorf("control function saw %q, want %q", seen, want)
 	}
 }
