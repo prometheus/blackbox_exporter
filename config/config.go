@@ -40,6 +40,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/sigv4"
 )
 
 var (
@@ -328,10 +329,14 @@ type HTTPProbe struct {
 	Body                         string                  `yaml:"body,omitempty" json:"body,omitempty"`
 	BodyFile                     string                  `yaml:"body_file,omitempty" json:"body_file,omitempty"`
 	HTTPClientConfig             config.HTTPClientConfig `yaml:"http_client_config,inline" json:"http_client_config,omitzero"`
-	Compression                  string                  `yaml:"compression,omitempty" json:"compression,omitempty"`
-	BodySizeLimit                units.Base2Bytes        `yaml:"body_size_limit,omitempty" json:"body_size_limit,omitempty"`
-	UseHTTP3                     bool                    `yaml:"enable_http3,omitempty" json:"enable_http3,omitempty"`
-	CheckRevoked                 bool                    `yaml:"check_revoked,omitempty" json:"check_revoked,omitempty"`
+	// SigV4 configures AWS Signature Version 4 request signing. It is mutually
+	// exclusive with basic_auth, authorization, bearer_token, bearer_token_file
+	// and oauth2.
+	SigV4         *sigv4.SigV4Config `yaml:"sigv4,omitempty" json:"sigv4,omitempty"`
+	Compression   string             `yaml:"compression,omitempty" json:"compression,omitempty"`
+	BodySizeLimit units.Base2Bytes   `yaml:"body_size_limit,omitempty" json:"body_size_limit,omitempty"`
+	UseHTTP3      bool               `yaml:"enable_http3,omitempty" json:"enable_http3,omitempty"`
+	CheckRevoked  bool               `yaml:"check_revoked,omitempty" json:"check_revoked,omitempty"`
 }
 
 type GRPCProbe struct {
@@ -467,6 +472,16 @@ func (s *HTTPProbe) UnmarshalYAML(unmarshal func(any) error) error {
 
 	if err := s.HTTPClientConfig.Validate(); err != nil {
 		return err
+	}
+
+	if s.SigV4 != nil {
+		if err := s.SigV4.Validate(); err != nil {
+			return err
+		}
+		if s.HTTPClientConfig.BasicAuth != nil || s.HTTPClientConfig.Authorization != nil || s.HTTPClientConfig.OAuth2 != nil ||
+			len(s.HTTPClientConfig.BearerToken) > 0 || s.HTTPClientConfig.BearerTokenFile != "" {
+			return errors.New("at most one of basic_auth, authorization, oauth2, bearer_token, bearer_token_file & sigv4 must be configured")
+		}
 	}
 
 	if s.NoFollowRedirects != nil {
