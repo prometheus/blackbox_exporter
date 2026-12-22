@@ -245,6 +245,13 @@ modules:
     dns:
       query_name: "prometheus.io"
       query_type: "SOA"
+  dns_ns_hash:
+    prober: dns
+    dns:
+      query_name: "prometheus.io"
+      query_type: "NS"
+      hash_answer_rrs: true
+      hash_authority_rrs: true
   dns_tcp_example:
     prober: dns
     dns:
