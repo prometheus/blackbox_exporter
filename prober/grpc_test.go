@@ -648,3 +648,24 @@ func TestGRPCAbsentFailedTLS(t *testing.T) {
 
 	checkAbsentMetrics(absentMetrics, mfs, t)
 }
+
+// gRPC resolves the target's hostname itself and passes the dialer each
+// resolved address, which the probe dials over TCP.
+func TestGRPCDialer(t *testing.T) {
+	l := listenCounting(t)
+	s := grpc.NewServer()
+	grpc_health_v1.RegisterHealthServer(s, health.NewServer())
+	go s.Serve(l)
+	t.Cleanup(s.Stop)
+
+	r := refusing(l.Addr())
+	useDialer(t, r.dialer())
+	module := config.Module{Timeout: 2 * time.Second, GRPC: config.GRPCProbe{IPProtocolFallback: true}}
+	ok := ProbeGRPC(probeContext(t), "localhost:"+portOf(l.Addr()), module, prometheus.NewRegistry(), promslog.NewNopLogger())
+	assertRefused(t, r, ok, l.accepted.Load())
+	for _, d := range r.destinations() {
+		if d.network != "tcp4" && d.network != "tcp6" {
+			t.Errorf("control function saw network %q for %v, want tcp4 or tcp6", d.network, d.addr)
+		}
+	}
+}

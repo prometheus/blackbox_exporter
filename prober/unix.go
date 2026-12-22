@@ -14,6 +14,7 @@
 package prober
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -29,7 +30,7 @@ import (
 )
 
 func dialUnix(ctx context.Context, target string, module config.Module, _ *prometheus.Registry, logger *slog.Logger) (net.Conn, error) {
-	dialer := &net.Dialer{}
+	dialer := cmp.Or(customDialer(), &net.Dialer{})
 
 	var conn net.Conn
 	var err error

@@ -18,6 +18,8 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -654,4 +656,66 @@ func TestDNSMetrics(t *testing.T) {
 	}
 
 	checkMetrics(expectedMetrics, mfs, t)
+}
+
+func TestDNSDialer(t *testing.T) {
+	module := func(protocol string) config.Module {
+		return config.Module{Timeout: 2 * time.Second, DNS: config.DNSProbe{
+			IPProtocol:        "ip4",
+			TransportProtocol: protocol,
+			QueryName:         "example.com",
+			Recursion:         true,
+		}}
+	}
+
+	for _, protocol := range PROTOCOLS {
+		t.Run(protocol, func(t *testing.T) {
+			var queries atomic.Int32
+			server, addr := startDNSServer(protocol, func(w dns.ResponseWriter, r *dns.Msg) {
+				queries.Add(1)
+				recursiveDNSHandler(w, r)
+			})
+			defer server.Shutdown()
+			r := refusing(addr)
+			useDialer(t, r.dialer())
+			ok := ProbeDNS(probeContext(t), "127.0.0.1:"+portOf(addr), module(protocol), prometheus.NewRegistry(), promslog.NewNopLogger())
+			assertRefused(t, r, ok, queries.Load())
+		})
+	}
+
+	// The dial must end at the probe's deadline even when the supplied dialer
+	// allows longer, also with source_ip_address.
+	t.Run("deadline and source address", func(t *testing.T) {
+		server, addr := startDNSServer("tcp", recursiveDNSHandler)
+		defer server.Shutdown()
+		var dialDeadline time.Time
+		useDialer(t, &net.Dialer{Timeout: time.Hour, ControlContext: func(ctx context.Context, _, _ string, _ syscall.RawConn) error {
+			dialDeadline, _ = ctx.Deadline()
+			return nil
+		}})
+		m := module("tcp")
+		m.DNS.SourceIPAddress = "127.0.0.1"
+		ctx := probeContext(t)
+		probeDeadline, _ := ctx.Deadline()
+		if !ProbeDNS(ctx, "127.0.0.1:"+portOf(addr), m, prometheus.NewRegistry(), promslog.NewNopLogger()) {
+			t.Fatal("probe failed")
+		}
+		if dialDeadline.IsZero() || dialDeadline.After(probeDeadline) {
+			t.Errorf("dial deadline %v, want set and not after the probe deadline %v", dialDeadline, probeDeadline)
+		}
+	})
+
+	// miekg/dns would also apply Dialer.Timeout to reading the answer, so a
+	// dial timeout shorter than the server's reply must not fail the probe.
+	t.Run("dialer timeout shorter than the reply", func(t *testing.T) {
+		server, addr := startDNSServer("udp", func(w dns.ResponseWriter, r *dns.Msg) {
+			time.Sleep(200 * time.Millisecond)
+			recursiveDNSHandler(w, r)
+		})
+		defer server.Shutdown()
+		useDialer(t, &net.Dialer{Timeout: 50 * time.Millisecond})
+		if !ProbeDNS(probeContext(t), "127.0.0.1:"+portOf(addr), module("udp"), prometheus.NewRegistry(), promslog.NewNopLogger()) {
+			t.Fatal("probe failed")
+		}
+	})
 }

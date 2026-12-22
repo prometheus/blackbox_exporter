@@ -235,6 +235,12 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 		client.TLSConfig = tlsConfig
 	}
 
+	if dialer := customDialer(); dialer != nil {
+		// miekg/dns would apply Dialer.Timeout to the whole query.
+		dialer.Timeout = 0
+		client.Dialer = dialer
+	}
+
 	// Use configured SourceIPAddress.
 	if len(module.DNS.SourceIPAddress) > 0 {
 		srcIP := net.ParseIP(module.DNS.SourceIPAddress)
@@ -243,7 +249,9 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 			return false
 		}
 		logger.Debug("Using local address", "srcIP", srcIP)
-		client.Dialer = &net.Dialer{}
+		if client.Dialer == nil {
+			client.Dialer = &net.Dialer{}
+		}
 		if module.DNS.TransportProtocol == "tcp" {
 			client.Dialer.LocalAddr = &net.TCPAddr{IP: srcIP}
 		} else {
@@ -261,7 +269,7 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 	timeoutDeadline, _ := ctx.Deadline()
 	client.Timeout = time.Until(timeoutDeadline)
 	requestStart := time.Now()
-	response, rtt, err := client.Exchange(msg, targetIP)
+	response, rtt, err := client.ExchangeContext(ctx, msg, targetIP)
 	// The rtt value returned from client.Exchange includes only the time to
 	// exchange messages with the server _after_ the connection is created.
 	// We compute the connection time as the total time for the operation
