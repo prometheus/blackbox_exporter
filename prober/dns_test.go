@@ -691,7 +691,7 @@ func TestDNSFilter(t *testing.T) {
 					module: config.Module{Prober: "dns", DNS: config.DNSProbe{
 						IPProtocol: "ip4", TransportProtocol: protocol, QueryName: "example.com", Recursion: true, SourceIPAddress: srcIP,
 					}},
-					ports: []uint16{addrPort(addr.String())},
+					ports: []uint16{serverPort(addr.String())},
 				})
 			})
 		}

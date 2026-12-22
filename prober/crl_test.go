@@ -404,7 +404,7 @@ func TestCRLFilter(t *testing.T) {
 	ca, caKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test CA", Serial: 1, IsCA: true}, nil, nil)
 	thisUpdate, nextUpdate := validCRLWindow()
 	crlServer := newCRLServer(t, createCRL(t, ca, caKey, thisUpdate, nextUpdate))
-	crlPort := urlPort(t, crlServer.URL)
+	crlPort := serverPort(crlServer.URL)
 	leaf, leafKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test Leaf", Serial: 1400, CRLURL: crlServer.URL}, ca, caKey)
 	tlsConfig := &tls.Config{Certificates: []tls.Certificate{serverTLSCert(leafKey, leaf, ca)}}
 	clientTLS := pconfig.TLSConfig{InsecureSkipVerify: true}

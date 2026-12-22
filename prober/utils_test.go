@@ -28,8 +28,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -489,17 +489,9 @@ func (f *portFilter) dialedPorts() map[uint16]bool {
 	return ports
 }
 
-func urlPort(t *testing.T, rawURL string) uint16 {
-	t.Helper()
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return netip.MustParseAddrPort(u.Host).Port()
-}
-
-func addrPort(addr string) uint16 {
-	return netip.MustParseAddrPort(addr).Port()
+// serverPort returns the port of a test server, given its URL or its host:port address.
+func serverPort(server string) uint16 {
+	return netip.MustParseAddrPort(server[strings.LastIndex(server, "/")+1:]).Port()
 }
 
 func serveTCP(t *testing.T, handle func(net.Conn)) string {
@@ -540,52 +532,57 @@ var loopbackDeny = config.Filter{DenyCIDRs: []netip.Prefix{netip.MustParsePrefix
 // checkFilterDials runs p with a filter that allows all, one that denies its last port, and a module filter.
 func checkFilterDials(t *testing.T, p filterProbe) {
 	t.Helper()
-	for _, mode := range []string{"allow", "deny", "config"} {
+	t.Run("allow", func(t *testing.T) {
 		f := &portFilter{}
-		var pf filter.Filter = f
-		switch mode {
-		case "deny":
-			f.port = p.ports[len(p.ports)-1]
-		case "config":
-			// The handler passes the module filter.
-			pf = loopbackDeny.Rules()
-		}
-		registry := prometheus.NewRegistry()
-		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), filterCtxKey{}, true), 5*time.Second)
-		ok := p.probe(ctx, p.target, p.module, registry, promslog.NewNopLogger(), pf)
-		cancel()
+		runFilterProbe(t, p, f, true)
+		checkDials(t, p, f)
+	})
+	t.Run("deny", func(t *testing.T) {
+		f := &portFilter{port: p.ports[len(p.ports)-1]}
+		runFilterProbe(t, p, f, false)
+		checkDials(t, p, f)
+	})
+	// The handler passes the module filter.
+	t.Run("config", func(t *testing.T) {
+		runFilterProbe(t, p, loopbackDeny.Rules(), false)
+	})
+}
 
-		if ok != (mode == "allow") {
-			t.Fatalf("%s: probe success = %v", mode, ok)
+// runFilterProbe runs p with f and checks the probe result and probe_failed_due_to_filter.
+func runFilterProbe(t *testing.T, p filterProbe, f filter.Filter, wantSuccess bool) {
+	t.Helper()
+	registry := prometheus.NewRegistry()
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), filterCtxKey{}, true), 5*time.Second)
+	defer cancel()
+	if ok := p.probe(ctx, p.target, p.module, registry, promslog.NewNopLogger(), f); ok != wantSuccess {
+		t.Fatalf("probe success = %v, want %v", ok, wantSuccess)
+	}
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": p.module.Prober})
+	if rejected := v == 1; !found || rejected == wantSuccess {
+		t.Fatalf("probe_failed_due_to_filter = %v (found=%v), probe success = %v", v, found, wantSuccess)
+	}
+}
+
+// checkDials checks the ports that f saw, and that each dial got the probe context.
+func checkDials(t *testing.T, p filterProbe, f *portFilter) {
+	t.Helper()
+	dialed := f.dialedPorts()
+	for _, port := range p.ports {
+		if !dialed[port] {
+			t.Errorf("filter did not see a dial to port %d, saw %v", port, f.dials)
 		}
-		mfs, err := registry.Gather()
-		if err != nil {
-			t.Fatal(err)
+	}
+	for _, port := range p.notDialed {
+		if dialed[port] {
+			t.Errorf("filter saw a dial to port %d, want only %v", port, p.ports)
 		}
-		want := 1.0
-		if mode == "allow" {
-			want = 0
-		}
-		if v, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": p.module.Prober}); !found || v != want {
-			t.Fatalf("%s: probe_failed_due_to_filter = %v (found=%v), want %v", mode, v, found, want)
-		}
-		if mode == "config" {
-			continue
-		}
-		dialed := f.dialedPorts()
-		for _, port := range p.ports {
-			if !dialed[port] {
-				t.Fatalf("%s: filter did not see a dial to port %d, saw %v", mode, port, f.dials)
-			}
-		}
-		for _, port := range p.notDialed {
-			if dialed[port] {
-				t.Fatalf("%s: filter saw a dial to port %d, want only %v", mode, port, p.ports)
-			}
-		}
-		if len(f.noCtx) > 0 {
-			t.Fatalf("%s: dials to ports %v did not get the probe context", mode, f.noCtx)
-		}
+	}
+	if len(f.noCtx) > 0 {
+		t.Errorf("dials to ports %v did not get the probe context", f.noCtx)
 	}
 }
 

@@ -2331,7 +2331,7 @@ func TestHTTPFilter(t *testing.T) {
 			name:   "redirect",
 			target: redirect.URL,
 			http:   config.HTTPProbe{IPProtocol: "ip4", HTTPClientConfig: pconfig.HTTPClientConfig{FollowRedirects: true}},
-			ports:  []uint16{urlPort(t, redirect.URL), urlPort(t, final.URL)},
+			ports:  []uint16{serverPort(redirect.URL), serverPort(final.URL)},
 		},
 		{
 			name: "proxy",
@@ -2340,7 +2340,7 @@ func TestHTTPFilter(t *testing.T) {
 			http: config.HTTPProbe{IPProtocol: "ip4", HTTPClientConfig: pconfig.HTTPClientConfig{
 				ProxyConfig: pconfig.ProxyConfig{ProxyURL: pconfig.URL{URL: proxyURL}},
 			}},
-			ports:     []uint16{urlPort(t, proxy.URL)},
+			ports:     []uint16{serverPort(proxy.URL)},
 			notDialed: []uint16{9},
 		},
 		{
@@ -2349,13 +2349,13 @@ func TestHTTPFilter(t *testing.T) {
 			http: config.HTTPProbe{IPProtocol: "ip4", HTTPClientConfig: pconfig.HTTPClientConfig{
 				OAuth2: &pconfig.OAuth2{ClientID: "id", ClientSecret: "secret", TokenURL: token.URL},
 			}},
-			ports: []uint16{urlPort(t, token.URL), urlPort(t, target.URL)},
+			ports: []uint16{serverPort(token.URL), serverPort(target.URL)},
 		},
 		{
 			name:   "http3",
 			target: h3URL,
 			http:   http3FilterModule.HTTP,
-			ports:  []uint16{urlPort(t, h3URL)},
+			ports:  []uint16{serverPort(h3URL)},
 		},
 	}
 

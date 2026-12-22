@@ -1010,7 +1010,7 @@ func TestTCPFilter(t *testing.T) {
 				probe:  ProbeTCP,
 				target: test.target,
 				module: config.Module{Prober: "tcp", TCP: test.tcp},
-				ports:  []uint16{addrPort(test.target)},
+				ports:  []uint16{serverPort(test.target)},
 			})
 		})
 	}

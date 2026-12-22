@@ -671,6 +671,6 @@ func TestGRPCFilter(t *testing.T) {
 		probe:  ProbeGRPC,
 		target: addr,
 		module: config.Module{Prober: "grpc", GRPC: config.GRPCProbe{PreferredIPProtocol: "ip4"}},
-		ports:  []uint16{addrPort(addr)},
+		ports:  []uint16{serverPort(addr)},
 	})
 }

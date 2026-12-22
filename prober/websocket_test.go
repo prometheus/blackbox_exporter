@@ -328,6 +328,6 @@ func TestWebsocketFilter(t *testing.T) {
 		probe:  ProbeWebsocket,
 		target: strings.Replace(s.URL, "http://", "ws://", 1),
 		module: config.Module{Prober: "websocket", Websocket: config.WebsocketProbe{IPProtocol: "ip4"}},
-		ports:  []uint16{urlPort(t, s.URL)},
+		ports:  []uint16{serverPort(s.URL)},
 	})
 }
