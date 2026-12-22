@@ -15,11 +15,14 @@ package prober
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -352,6 +355,64 @@ func TestTCPHostnameParam(t *testing.T) {
 	}
 }
 
+func TestHandlerModuleFilter(t *testing.T) {
+	secretDeny := config.Filter{DenyHosts: []config.Regexp{config.MustNewRegexp(`^(?i:secret\.example\.com)$`)}}
+	c := &config.Config{
+		Modules: map[string]config.Module{
+			"tcp_filter": {
+				Prober:  "tcp",
+				Timeout: 10 * time.Second,
+				TCP:     config.TCPProbe{IPProtocol: "ip4"},
+				Filter:  loopbackDeny,
+			},
+			"tcp_host_filter": {
+				Prober:  "tcp",
+				Timeout: 10 * time.Second,
+				TCP:     config.TCPProbe{IPProtocol: "ip4"},
+				Filter:  secretDeny,
+			},
+			"http_host_filter": {
+				Prober:  "http",
+				Timeout: 10 * time.Second,
+				HTTP:    config.HTTPProbe{IPProtocol: "ip4"},
+				Filter:  secretDeny,
+			},
+		},
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	tcpTarget := serveTCP(t, nil)
+	tests := []struct {
+		name   string
+		module string
+		target string
+		host   string
+		want   []string
+	}{
+		{name: "tcp address", module: "tcp_filter", target: tcpTarget, want: []string{`probe_failed_due_to_filter{prober="tcp"} 1`, "probe_success 0"}},
+		{name: "tcp denied hostname", module: "tcp_host_filter", target: tcpTarget, host: "secret.example.com", want: []string{`probe_failed_due_to_filter{prober="tcp"} 1`, "probe_success 0"}},
+		{name: "tcp other hostname", module: "tcp_host_filter", target: tcpTarget, host: "other.example.com", want: []string{`probe_failed_due_to_filter{prober="tcp"} 0`, "probe_success 1"}},
+		{name: "http denied hostname", module: "http_host_filter", target: ts.URL, host: "secret.example.com", want: []string{`probe_failed_due_to_filter{prober="http"} 1`, "probe_success 0"}},
+		{name: "http denied hostname with port", module: "http_host_filter", target: ts.URL, host: "secret.example.com:8080", want: []string{`probe_failed_due_to_filter{prober="http"} 1`, "probe_success 0"}},
+		{name: "http other hostname", module: "http_host_filter", target: ts.URL, host: "other.example.com", want: []string{`probe_failed_due_to_filter{prober="http"} 0`, "probe_success 1"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "?module="+tc.module+"&target="+url.QueryEscape(tc.target)+"&hostname="+tc.host, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rr := httptest.NewRecorder()
+			Handler(rr, req, c, promslog.NewNopLogger(), &ResultHistory{}, 0.5, nil, nil, &promslog.Config{})
+			for _, want := range tc.want {
+				if !strings.Contains(rr.Body.String(), want) {
+					t.Errorf("response body has no %q: %v", want, rr.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestURLDecoding(t *testing.T) {
 	c := &config.Config{
 		Modules: map[string]config.Module{
@@ -492,6 +553,73 @@ func TestURLDecoding(t *testing.T) {
 				if strings.Contains(rr.Body.String(), "probe_success 1") {
 					t.Errorf("probe should have failed but succeeded, response body: %v", rr.Body.String())
 				}
+			}
+		})
+	}
+}
+
+// targetFilter rejects every target and fails the test on any dial.
+type targetFilter struct {
+	t    *testing.T
+	host string
+}
+
+func (f *targetFilter) Target(_ context.Context, host string) error {
+	f.host = host
+	return errors.New("target denied")
+}
+
+func (f *targetFilter) Dial(context.Context, netip.AddrPort) error {
+	f.t.Error("Dial ran after Target rejected the target")
+	return nil
+}
+
+func TestProbersFilterTarget(t *testing.T) {
+	tests := []struct {
+		prober string
+		// target must parse, because each prober parses it before the check.
+		target string
+		// wantHost is the host the filter checks. Empty means the prober skips the filter.
+		wantHost string
+	}{
+		{prober: "http", target: "127.0.0.1:1", wantHost: "127.0.0.1"},
+		{prober: "tcp", target: "127.0.0.1:1", wantHost: "127.0.0.1"},
+		{prober: "icmp", target: "127.0.0.1", wantHost: "127.0.0.1"},
+		{prober: "dns", target: "127.0.0.1:1", wantHost: "127.0.0.1"},
+		{prober: "grpc", target: "127.0.0.1:1", wantHost: "127.0.0.1"},
+		{prober: "websocket", target: "ws://127.0.0.1:1", wantHost: "127.0.0.1"},
+		// Unix probes do not support filters.
+		{prober: "unix", target: "/nonexistent.sock"},
+	}
+	if len(tests) != len(Probers) {
+		t.Fatalf("%d test cases for %d probers, add a case for the new prober", len(tests), len(Probers))
+	}
+
+	for _, test := range tests {
+		t.Run(test.prober, func(t *testing.T) {
+			f := &targetFilter{t: t}
+			registry := prometheus.NewRegistry()
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			if Probers[test.prober](context.Background(), test.target, config.Module{Prober: test.prober}, registry, logger, f) {
+				t.Fatal("probe succeeded with a rejected target")
+			}
+			if f.host != test.wantHost {
+				t.Errorf("target host = %q, want %q", f.host, test.wantHost)
+			}
+
+			filtered := test.wantHost != ""
+			// Zero-value modules fail for other reasons too, so the log proves the filter stopped the probe.
+			if got := strings.Contains(logs.String(), "Target rejected by filter"); got != filtered {
+				t.Errorf("target rejected log = %v, want %v, logs:\n%s", got, filtered, logs.String())
+			}
+			mfs, err := registry.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": test.prober})
+			if found != filtered || (found && v != 1) {
+				t.Errorf("probe_failed_due_to_filter = %v (found=%v), want found=%v and 1", v, found, filtered)
 			}
 		})
 	}

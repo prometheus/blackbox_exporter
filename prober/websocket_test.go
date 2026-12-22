@@ -274,7 +274,7 @@ func TestProbeWebsocket(t *testing.T) {
 		registry := prometheus.NewRegistry()
 		ctx := context.Background()
 
-		success := ProbeWebsocket(ctx, tc.url, tc.module, registry, log)
+		success := ProbeWebsocket(ctx, tc.url, tc.module, registry, log, nil)
 
 		if success != tc.expectedSuccess {
 			t.Errorf("Expected success: %v, got: %v", tc.expectedSuccess, success)
@@ -313,4 +313,21 @@ func TestProbeWebsocket(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestWebsocketFilter(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		conn.Close()
+	}))
+	t.Cleanup(s.Close)
+	checkFilterDials(t, filterProbe{
+		probe:  ProbeWebsocket,
+		target: strings.Replace(s.URL, "http://", "ws://", 1),
+		module: config.Module{Prober: "websocket", Websocket: config.WebsocketProbe{IPProtocol: "ip4"}},
+		ports:  []uint16{serverPort(s.URL)},
+	})
 }

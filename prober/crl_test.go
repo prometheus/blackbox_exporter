@@ -15,7 +15,10 @@ package prober
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,6 +29,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	pconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/promslog"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+
+	"github.com/prometheus/blackbox_exporter/config"
 )
 
 const (
@@ -157,7 +164,7 @@ func TestCheckChainCRL(t *testing.T) {
 				ctx = test.ctx(t)
 			}
 
-			results := checkChainCRL(ctx, chainState(chain...), nil, promslog.NewNopLogger())
+			results := checkChainCRL(ctx, chainState(chain...), nil, promslog.NewNopLogger(), nil)
 			if len(results) != len(chain) {
 				t.Fatalf("Expected %d cert results, got %d", len(chain), len(results))
 			}
@@ -199,7 +206,7 @@ func TestCheckChainCRLIntermediate(t *testing.T) {
 	leaf, _ := generateCRLTestCert(t,
 		crlCertOptions{CommonName: "Test Leaf", Serial: 30, CRLURL: intermediateCRL.URL}, intermediate, intermediateKey)
 
-	results := checkChainCRL(context.Background(), chainState(leaf, intermediate, root), nil, promslog.NewNopLogger())
+	results := checkChainCRL(context.Background(), chainState(leaf, intermediate, root), nil, promslog.NewNopLogger(), nil)
 	if len(results) != 3 {
 		t.Fatalf("Expected 3 cert results, got %d", len(results))
 	}
@@ -295,7 +302,7 @@ func TestRegisterCRLMetrics(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			chain := test.setup(t)
 
-			results := checkChainCRL(context.Background(), chainState(chain...), nil, promslog.NewNopLogger())
+			results := checkChainCRL(context.Background(), chainState(chain...), nil, promslog.NewNopLogger(), nil)
 
 			registry := prometheus.NewRegistry()
 			registerCRLMetrics(registry, results)
@@ -326,7 +333,7 @@ func TestRegisterCRLMetricsCRLUrlLabel(t *testing.T) {
 	srv := newCRLServer(t, createCRL(t, ca, caKey, thisUpdate, nextUpdate))
 	leaf, _ := generateCRLTestCert(t, crlCertOptions{CommonName: "Test Leaf", Serial: 800, CRLURL: srv.URL}, ca, caKey)
 
-	results := checkChainCRL(context.Background(), chainState(leaf, ca), nil, promslog.NewNopLogger())
+	results := checkChainCRL(context.Background(), chainState(leaf, ca), nil, promslog.NewNopLogger(), nil)
 
 	registry := prometheus.NewRegistry()
 	registerCRLMetrics(registry, results)
@@ -369,7 +376,7 @@ func TestCheckChainCRLUsesProxy(t *testing.T) {
 	}
 	proxyConfig := &pconfig.ProxyConfig{ProxyURL: pconfig.URL{URL: proxyURL}}
 
-	results := checkChainCRL(context.Background(), chainState(leaf, ca), proxyConfig, promslog.NewNopLogger())
+	results := checkChainCRL(context.Background(), chainState(leaf, ca), proxyConfig, promslog.NewNopLogger(), nil)
 	if !results[0].Available {
 		t.Errorf("Expected the CRL to be fetched through the proxy, got err: %v", results[0].FetchErr)
 	}
@@ -379,8 +386,131 @@ func TestCheckChainCRLUsesProxy(t *testing.T) {
 
 	// Without the proxy the same distribution point must fail, which proves the
 	// success above came from the proxy rather than from direct connectivity.
-	direct := checkChainCRL(context.Background(), chainState(leaf, ca), nil, promslog.NewNopLogger())
+	direct := checkChainCRL(context.Background(), chainState(leaf, ca), nil, promslog.NewNopLogger(), nil)
 	if direct[0].Available {
 		t.Error("Expected the unresolvable distribution point to fail without a proxy")
+	}
+}
+
+func TestCRLHTTPClientFilterProxy(t *testing.T) {
+	// http.ProxyFromEnvironment reads the environment once per process, so check the transport.
+	c := crlHTTPClient(context.Background(), nil, noChecks{})
+	if tr, ok := c.Transport.(*http.Transport); !ok || tr.Proxy != nil {
+		t.Fatal("filtered CRL client without a proxy config uses the environment proxy")
+	}
+}
+
+func TestCRLFilter(t *testing.T) {
+	ca, caKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test CA", Serial: 1, IsCA: true}, nil, nil)
+	thisUpdate, nextUpdate := validCRLWindow()
+	crlServer := newCRLServer(t, createCRL(t, ca, caKey, thisUpdate, nextUpdate))
+	crlPort := serverPort(crlServer.URL)
+	leaf, leafKey := generateCRLTestCert(t, crlCertOptions{CommonName: "Test Leaf", Serial: 1400, CRLURL: crlServer.URL}, ca, caKey)
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{serverTLSCert(leafKey, leaf, ca)}}
+	clientTLS := pconfig.TLSConfig{InsecureSkipVerify: true}
+
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	httpServer.TLS = tlsConfig
+	httpServer.StartTLS()
+	t.Cleanup(httpServer.Close)
+
+	tlsAddr := serveTCP(t, func(c net.Conn) { _ = tls.Server(c, tlsConfig).Handshake() })
+
+	startTLSAddr := serveTCP(t, func(c net.Conn) {
+		fmt.Fprintf(c, "220 ESMTP\n")
+		if _, err := fmt.Fscanf(c, "STARTTLS\n"); err != nil {
+			return
+		}
+		fmt.Fprintf(c, "220 Ready\n")
+		_ = tls.Server(c, tlsConfig).Handshake()
+	})
+
+	grpcAddr := serveGRPCHealth(t, grpc.Creds(credentials.NewTLS(tlsConfig)))
+
+	probes := []struct {
+		name   string
+		probe  ProbeFn
+		target string
+		module config.Module
+	}{
+		{
+			name:   "http",
+			probe:  ProbeHTTP,
+			target: httpServer.URL,
+			module: config.Module{Prober: "http", HTTP: config.HTTPProbe{
+				IPProtocol: "ip4", CheckRevoked: true, HTTPClientConfig: pconfig.HTTPClientConfig{TLSConfig: clientTLS},
+			}},
+		},
+		{
+			name:   "tcp tls",
+			probe:  ProbeTCP,
+			target: tlsAddr,
+			module: config.Module{Prober: "tcp", TCP: config.TCPProbe{
+				IPProtocol: "ip4", TLS: true, TLSConfig: clientTLS, CheckRevoked: true,
+			}},
+		},
+		{
+			name:   "tcp starttls",
+			probe:  ProbeTCP,
+			target: startTLSAddr,
+			module: config.Module{Prober: "tcp", TCP: config.TCPProbe{
+				IPProtocol: "ip4",
+				QueryResponse: []config.QueryResponse{
+					{Expect: config.MustNewRegexp("^220 ESMTP")},
+					{Send: "STARTTLS"},
+					{Expect: config.MustNewRegexp("^220")},
+					{StartTLS: true},
+				},
+				TLSConfig:    clientTLS,
+				CheckRevoked: true,
+			}},
+		},
+		{
+			name:   "grpc tls",
+			probe:  ProbeGRPC,
+			target: grpcAddr,
+			module: config.Module{Prober: "grpc", GRPC: config.GRPCProbe{
+				PreferredIPProtocol: "ip4", TLS: true, TLSConfig: clientTLS, CheckRevoked: true,
+			}},
+		},
+	}
+
+	filters := []struct {
+		name          string
+		denyPort      uint16
+		wantAvailable float64
+		wantRejected  float64
+	}{
+		{name: "crl allowed", wantAvailable: 1},
+		{name: "crl denied", denyPort: crlPort, wantRejected: 1},
+	}
+
+	for _, p := range probes {
+		for _, fc := range filters {
+			t.Run(p.name+"/"+fc.name, func(t *testing.T) {
+				f := &portFilter{port: fc.denyPort}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				registry := prometheus.NewRegistry()
+
+				// A failed CRL fetch does not fail the probe, so check the CRL metric instead.
+				if !p.probe(ctx, p.target, p.module, registry, promslog.NewNopLogger(), f) {
+					t.Fatal("probe failed")
+				}
+				if !f.dialedPorts()[crlPort] {
+					t.Fatalf("filter did not see the CRL fetch to port %d, saw %v", crlPort, f.dials)
+				}
+				mfs, err := registry.Gather()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if val, found := getMetricWithLabels(mfs, "probe_ssl_crl_available", map[string]string{"subject": testLeafSubject}); !found || val != fc.wantAvailable {
+					t.Errorf("probe_ssl_crl_available = %v (found=%v), want %v", val, found, fc.wantAvailable)
+				}
+				if val, found := getMetricWithLabels(mfs, "probe_failed_due_to_filter", map[string]string{"prober": p.module.Prober}); !found || val != fc.wantRejected {
+					t.Errorf("probe_failed_due_to_filter = %v (found=%v), want %v", val, found, fc.wantRejected)
+				}
+			})
+		}
 	}
 }

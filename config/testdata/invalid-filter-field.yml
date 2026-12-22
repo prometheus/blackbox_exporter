@@ -1,0 +1,5 @@
+modules:
+  tcp_test:
+    prober: tcp
+    filter:
+      deny_cidr: [127.0.0.0/8]

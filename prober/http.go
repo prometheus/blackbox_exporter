@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptrace"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -46,6 +47,7 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 func matchRegularExpressions(reader io.Reader, httpConfig config.HTTPProbe, logger *slog.Logger) bool {
@@ -291,7 +293,8 @@ func (bc *byteCounter) Read(p []byte) (int, error) {
 
 var userAgentDefaultHeader = fmt.Sprintf("Blackbox-Exporter/%s", version.Version)
 
-func ProbeHTTP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) (success bool) {
+func ProbeHTTP(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, f filter.Filter) (success bool) {
+	f = withRejectGauge(registry, f, "http")
 	var redirects int
 	var (
 		durationGaugeVec = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -403,6 +406,17 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 	targetHost := targetURL.Hostname()
 	targetPort := targetURL.Port()
+	if err := checkTarget(ctx, f, targetHost, logger); err != nil {
+		return false
+	}
+	// The hostname parameter sets this header, and a shared ingress routes by it.
+	for name, value := range httpConfig.Headers {
+		if textproto.CanonicalMIMEHeaderKey(name) == "Host" {
+			if err := checkTarget(ctx, f, (&url.URL{Host: value}).Hostname(), logger); err != nil {
+				return false
+			}
+		}
+	}
 
 	var ip *net.IPAddr
 	if shouldResolveDNSWithProxy(module.HTTP) {
@@ -451,6 +465,11 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 			TLSClientConfig: tlsConfig,
 			QUICConfig:      &quic.Config{},
 		}
+		if f != nil {
+			http3Transport.Dial = func(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+				return dialQUIC(ctx, f, addr, tlsCfg, cfg)
+			}
+		}
 		defer http3Transport.Close()
 
 		client = &http.Client{
@@ -459,7 +478,11 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 
 	} else {
 		// For standard HTTP/HTTPS, create client from config
-		client, err = pconfig.NewClientFromConfig(httpClientConfig, "http_probe", pconfig.WithKeepAlivesDisabled())
+		clientOpts := []pconfig.HTTPClientOption{pconfig.WithKeepAlivesDisabled()}
+		if f != nil {
+			clientOpts = append(clientOpts, pconfig.WithDialContextFunc(filter.Dialer(ctx, f).DialContext))
+		}
+		client, err = pconfig.NewClientFromConfig(httpClientConfig, "http_probe", clientOpts...)
 		if err != nil {
 			logger.Error("Error generating HTTP client", "err", err)
 			return false
@@ -470,7 +493,7 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		serverNamelessConfig := httpClientConfig
 		serverNamelessConfig.TLSConfig.ServerName = ""
 
-		noServerName, err = pconfig.NewRoundTripperFromConfig(serverNamelessConfig, "http_probe", pconfig.WithKeepAlivesDisabled())
+		noServerName, err = pconfig.NewRoundTripperFromConfig(serverNamelessConfig, "http_probe", clientOpts...)
 		if err != nil {
 			logger.Error("Error generating HTTP client without ServerName", "err", err)
 			return false
@@ -777,7 +800,7 @@ func ProbeHTTP(ctx context.Context, target string, module config.Module, registr
 		probeTLSKeyExchange.WithLabelValues(getTLSKeyExchange(resp.TLS)).Set(1)
 		probeSSLLastChainExpiryTimestampSeconds.Set(float64(getLastChainExpiry(resp.TLS).Unix()))
 		probeSSLLastInformation.WithLabelValues(getFingerprint(resp.TLS), getSubject(resp.TLS), getIssuer(resp.TLS), getDNSNames(resp.TLS), getSerialNumber(resp.TLS)).Set(1)
-		checkCRL(ctx, resp.TLS, module.HTTP.CheckRevoked, &module.HTTP.HTTPClientConfig.ProxyConfig, registry, logger)
+		checkCRL(ctx, resp.TLS, module.HTTP.CheckRevoked, &module.HTTP.HTTPClientConfig.ProxyConfig, registry, logger, f)
 		if httpConfig.FailIfSSL {
 			logger.Error("Final request was over SSL")
 			success = false
@@ -818,4 +841,62 @@ func getDecompressionReader(algorithm string, origBody io.ReadCloser) (io.ReadCl
 func shouldResolveDNSWithProxy(httpProbe config.HTTPProbe) bool {
 	proxySet := httpProbe.HTTPClientConfig.ProxyURL.URL != nil || httpProbe.HTTPClientConfig.ProxyFromEnvironment
 	return !httpProbe.SkipResolvePhaseWithProxy || !proxySet
+}
+
+// dialQUIC is an http3.Transport Dial that runs f.Dial, because QUIC does not use a net.Dialer.
+// It follows the default Dial of quic-go v0.66.0 (http3/transport.go and http3/ip_addr.go),
+// but quic.DialAddrEarly opens a new UDP socket per dial.
+func dialQUIC(ctx context.Context, f filter.Filter, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	portNum, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("parse port %q: %w", port, err)
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	// The resolver API does not promise a non-empty result without an error.
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("lookup %s: no addresses", host)
+	}
+	// The default http3 dial prefers IPv4, so keep that order.
+	ip := ips[0]
+	for _, a := range ips {
+		if a.Unmap().Is4() {
+			ip = a
+			break
+		}
+	}
+	dst := netip.AddrPortFrom(ip.Unmap(), uint16(portNum))
+	network := "udp6"
+	if dst.Addr().Is4() {
+		network = "udp4"
+	}
+	if err := f.Dial(ctx, dst); err != nil {
+		return nil, &net.OpError{Op: "dial", Net: network, Addr: net.UDPAddrFromAddrPort(dst), Err: fmt.Errorf("rejected by filter: %w", err)}
+	}
+	// Emit the events the default http3 dial emits, which the probe's phase timings use.
+	trace := httptrace.ContextClientTrace(ctx)
+	if trace != nil && trace.ConnectStart != nil {
+		trace.ConnectStart("udp", dst.String())
+	}
+	if trace != nil && trace.TLSHandshakeStart != nil {
+		trace.TLSHandshakeStart()
+	}
+	conn, err := quic.DialAddrEarly(ctx, dst.String(), tlsCfg, cfg)
+	if trace != nil && trace.TLSHandshakeDone != nil {
+		var state tls.ConnectionState
+		if conn != nil {
+			state = conn.ConnectionState().TLS
+		}
+		trace.TLSHandshakeDone(state, err)
+	}
+	if trace != nil && trace.ConnectDone != nil {
+		trace.ConnectDone("udp", dst.String(), err)
+	}
+	return conn, err
 }

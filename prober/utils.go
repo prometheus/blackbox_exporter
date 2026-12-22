@@ -19,9 +19,12 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 var protocolToGauge = map[string]float64{
@@ -139,4 +142,51 @@ func ipHash(ip net.IP) float64 {
 		h.Write(ip.To16())
 	}
 	return float64(h.Sum32())
+}
+
+// checkTarget takes a nil f and logs a rejection, so each prober reports it the same way.
+func checkTarget(ctx context.Context, f filter.Filter, host string, logger *slog.Logger) error {
+	if f == nil {
+		return nil
+	}
+	err := f.Target(ctx, host)
+	if err != nil {
+		logger.Error("Target rejected by filter", "err", err)
+	}
+	return err
+}
+
+// withRejectGauge registers probe_failed_due_to_filter and sets it when f rejects, so every Filter sets it.
+func withRejectGauge(registry *prometheus.Registry, f filter.Filter, prober string) filter.Filter {
+	// Without a filter the probe output stays as it was before filters existed.
+	if f == nil {
+		return nil
+	}
+	rejected := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "probe_failed_due_to_filter",
+		Help: "Indicates if probe failed due to a filter",
+	}, []string{"prober"})
+	registry.MustRegister(rejected)
+	return gaugeFilter{Filter: f, rejected: rejected.WithLabelValues(prober)}
+}
+
+type gaugeFilter struct {
+	filter.Filter
+	rejected prometheus.Gauge
+}
+
+func (g gaugeFilter) Target(ctx context.Context, host string) error {
+	err := g.Filter.Target(ctx, host)
+	if err != nil {
+		g.rejected.Set(1)
+	}
+	return err
+}
+
+func (g gaugeFilter) Dial(ctx context.Context, addr netip.AddrPort) error {
+	err := g.Filter.Dial(ctx, addr)
+	if err != nil {
+		g.rejected.Set(1)
+	}
+	return err
 }

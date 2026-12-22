@@ -26,6 +26,7 @@ import (
 	pconfig "github.com/prometheus/common/config"
 
 	"github.com/prometheus/blackbox_exporter/config"
+	"github.com/prometheus/blackbox_exporter/prober/filter"
 )
 
 func dialUnix(ctx context.Context, target string, module config.Module, _ *prometheus.Registry, logger *slog.Logger) (net.Conn, error) {
@@ -66,7 +67,7 @@ func dialUnix(ctx context.Context, target string, module config.Module, _ *prome
 	return conn, err
 }
 
-func ProbeUnix(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) bool {
+func ProbeUnix(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger, _ filter.Filter) bool {
 	conn, err := dialUnix(ctx, target, module, registry, logger)
 	if err != nil {
 		logger.Error("Error dialing unix", "err", err)
@@ -75,5 +76,6 @@ func ProbeUnix(ctx context.Context, target string, module config.Module, registr
 	defer conn.Close()
 	logger.Debug("Successfully dialed")
 
-	return probeQueryResponses(ctx, target, conn, module, "unix", registry, logger)
+	// The unix prober does not support filters, so its CRL fetches skip them too.
+	return probeQueryResponses(ctx, target, conn, module, "unix", registry, logger, nil)
 }
