@@ -41,8 +41,15 @@ const (
 	protocolICMPv6 = 58
 )
 
-// An address that no socket can be connected to without SO_BROADCAST.
-const unconnectable = "255.255.255.255"
+// A socket bound to the loopback address cannot be connected to an address
+// that is not on the loopback interface. The connect fails with EINVAL where a
+// route leads out of another interface, and with ENETUNREACH where there is no
+// route. The broadcast address is not such a target: net.Dialer sets
+// SO_BROADCAST, so the connect works wherever there is a default route.
+const (
+	unconnectableSrc = "127.0.0.1"
+	unconnectable    = "192.0.2.1" // TEST-NET-1
+)
 
 // rawICMPOrSkip skips the test where raw sockets are not allowed. To run it
 // without root: unshare -Urn sh -c 'ip link set lo up && go test ./prober/ -run RawICMP'
@@ -107,6 +114,7 @@ func TestListenRawICMP(t *testing.T) {
 		description       string
 		family            icmpFamily
 		network           string // empty: that of the family
+		src               string // empty: any address
 		dst               string
 		cancelled         bool
 		expectedConnected bool
@@ -114,7 +122,8 @@ func TestListenRawICMP(t *testing.T) {
 	}{
 		{description: "positive: IPv4 target", family: familyV4, dst: "127.0.0.2", expectedConnected: true},
 		{description: "positive: IPv6 target", family: familyV6, dst: "::1", expectedConnected: true},
-		{description: "boundary: IPv4 target that cannot be connected to, socket opened as before", family: familyV4, dst: unconnectable},
+		{description: "boundary: IPv4 target that cannot be connected to, socket opened as before", family: familyV4, src: unconnectableSrc, dst: unconnectable},
+		{description: "boundary: IPv6 link-local target without a zone, socket opened as before", family: familyV6, dst: "fe80::1"},
 		{description: "corner: no target address, socket opened as before", family: familyV4, dst: ""},
 		{description: "corner: IPv6 target on an IPv4 socket, socket opened as before", family: familyV4, dst: "::1"},
 		{description: "corner: context cancelled, socket opened as before", family: familyV4, dst: "127.0.0.2", cancelled: true},
@@ -131,7 +140,11 @@ func TestListenRawICMP(t *testing.T) {
 			if network == "" {
 				network = tc.family.network
 			}
-			c, err := listenRawICMP(ctx, network, tc.family.any, ipAddr(tc.dst), logger)
+			src := tc.family.any
+			if tc.src != "" {
+				src = net.ParseIP(tc.src)
+			}
+			c, err := listenRawICMP(ctx, network, src, ipAddr(tc.dst), logger)
 			if (err != nil) != tc.expectedErr {
 				t.Fatalf("error = %v, expected an error: %v", err, tc.expectedErr)
 			}
@@ -168,6 +181,7 @@ func TestRawICMPDelivery(t *testing.T) {
 	tests := []struct {
 		description string
 		family      icmpFamily
+		src         string // empty: any address
 		connectTo   string // notConnected: socket as icmp.ListenPacket makes it
 		replyFrom   string
 		expected    bool // the reply reaches the socket
@@ -176,7 +190,7 @@ func TestRawICMPDelivery(t *testing.T) {
 		{description: "positive: IPv6, connected, reply from the target", family: familyV6, connectTo: "::1", replyFrom: "::1", expected: true},
 		{description: "negative: IPv4, connected, reply from another address", family: familyV4, connectTo: "127.0.0.2", replyFrom: "127.0.0.3", expected: false},
 		{description: "boundary: IPv4, connected, reply from the address before", family: familyV4, connectTo: "127.0.0.2", replyFrom: "127.0.0.1", expected: false},
-		{description: "boundary: IPv4, connect failed, reply from any address", family: familyV4, connectTo: unconnectable, replyFrom: "127.0.0.3", expected: true},
+		{description: "boundary: IPv4, connect failed, reply from any address", family: familyV4, src: unconnectableSrc, connectTo: unconnectable, replyFrom: "127.0.0.3", expected: true},
 		{description: "corner: IPv4, not connected, reply from any address", family: familyV4, connectTo: notConnected, replyFrom: "127.0.0.3", expected: true},
 		{description: "corner: IPv6, not connected, reply from any address", family: familyV6, connectTo: notConnected, replyFrom: "::1", expected: true},
 	}
@@ -190,7 +204,11 @@ func TestRawICMPDelivery(t *testing.T) {
 				}
 				listener = c
 			} else {
-				c, err := listenRawICMP(context.Background(), tc.family.network, tc.family.any, ipAddr(tc.connectTo), logger)
+				src := tc.family.any
+				if tc.src != "" {
+					src = net.ParseIP(tc.src)
+				}
+				c, err := listenRawICMP(context.Background(), tc.family.network, src, ipAddr(tc.connectTo), logger)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -251,8 +269,8 @@ func TestProbeICMPRawSocket(t *testing.T) {
 		{description: "positive: IPv6", target: "::1", icmp: config.ICMPProbe{IPProtocol: "ip6"}, expected: true},
 		{description: "positive: IPv6 with a hop limit", target: "::1", icmp: config.ICMPProbe{IPProtocol: "ip6", TTL: 5}, expected: true},
 		{description: "boundary: IPv4 with the largest payload of the loopback MTU", target: "127.0.0.1", icmp: config.ICMPProbe{IPProtocol: "ip4", PayloadSize: 65507}, expected: true},
-		{description: "negative: IPv4 target that cannot be connected to and does not answer", target: unconnectable, icmp: config.ICMPProbe{IPProtocol: "ip4"}, expected: false},
-		{description: "negative: IPv4 with dont_fragment, target that cannot be connected to", target: unconnectable, icmp: config.ICMPProbe{IPProtocol: "ip4", DontFragment: true}, expected: false},
+		{description: "negative: IPv4 target that cannot be connected to and does not answer", target: unconnectable, icmp: config.ICMPProbe{IPProtocol: "ip4", SourceIPAddress: unconnectableSrc}, expected: false},
+		{description: "negative: IPv4 with dont_fragment, target that cannot be connected to", target: unconnectable, icmp: config.ICMPProbe{IPProtocol: "ip4", SourceIPAddress: unconnectableSrc, DontFragment: true}, expected: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.description, func(t *testing.T) {
