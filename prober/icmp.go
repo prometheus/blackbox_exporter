@@ -60,9 +60,13 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 	var (
 		requestType     icmp.Type
 		replyType       icmp.Type
-		icmpConn        *icmp.PacketConn
+		icmpConn        icmpPacketConn
 		v4RawConn       *ipv4.RawConn
 		hopLimitFlagSet = true
+		// connected is true for a raw socket connected to the target.
+		connected bool
+		// icmpErr is the last ICMP error the connected socket reported.
+		icmpErr error
 
 		durationGaugeVec = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "probe_icmp_duration_seconds",
@@ -114,20 +118,23 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 
 		if tryUnprivileged {
 			// "udp" here means unprivileged -- not the protocol "udp".
-			icmpConn, err = icmp.ListenPacket("udp6", srcIP.String())
+			c, err := icmp.ListenPacket("udp6", srcIP.String())
 			if err != nil {
 				logger.Debug("Unable to do unprivileged listen on socket, will attempt privileged", "err", err)
 			} else {
+				icmpConn = c
 				privileged = false
 			}
 		}
 
 		if privileged {
-			icmpConn, err = icmp.ListenPacket("ip6:ipv6-icmp", srcIP.String())
+			c, err := listenRawICMP(ctx, "ip6:ipv6-icmp", srcIP, dstIPAddr, logger)
 			if err != nil {
 				logger.Error("Error listening to socket", "err", err)
 				return
 			}
+			icmpConn = c
+			connected = c.connected != nil
 		}
 		defer icmpConn.Close()
 
@@ -146,12 +153,13 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 		if module.ICMP.DontFragment {
 			// If the user has set the don't fragment option we cannot use unprivileged
 			// sockets as it is not possible to set IP header level options.
-			netConn, err := net.ListenPacket("ip4:icmp", srcIP.String())
+			netConn, ok, err := openRawICMP(ctx, "ip4:icmp", srcIP, dstIPAddr, logger)
 			if err != nil {
 				logger.Error("Error listening to socket", "err", err)
 				return
 			}
 			defer netConn.Close()
+			connected = ok
 
 			v4RawConn, err = ipv4.NewRawConn(netConn)
 			if err != nil {
@@ -166,20 +174,23 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 			}
 		} else {
 			if tryUnprivileged {
-				icmpConn, err = icmp.ListenPacket("udp4", srcIP.String())
+				c, err := icmp.ListenPacket("udp4", srcIP.String())
 				if err != nil {
 					logger.Debug("Unable to do unprivileged listen on socket, will attempt privileged", "err", err)
 				} else {
+					icmpConn = c
 					privileged = false
 				}
 			}
 
 			if privileged {
-				icmpConn, err = icmp.ListenPacket("ip4:icmp", srcIP.String())
+				c, err := listenRawICMP(ctx, "ip4:icmp", srcIP, dstIPAddr, logger)
 				if err != nil {
 					logger.Error("Error listening to socket", "err", err)
 					return
 				}
+				icmpConn = c
+				connected = c.connected != nil
 			}
 			defer icmpConn.Close()
 
@@ -335,8 +346,22 @@ func ProbeICMP(ctx context.Context, target string, module config.Module, registr
 		}
 		if err != nil {
 			if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
-				logger.Warn("Timeout reading from socket", "err", err)
+				attrs := []any{"err", err}
+				if icmpErr != nil {
+					attrs = append(attrs, "icmp_err", icmpErr)
+				}
+				logger.Warn("Timeout reading from socket", attrs...)
 				return
+			}
+			if connected {
+				// The kernel reports an ICMP error about a request to the
+				// target, such as destination unreachable, as an error on the
+				// connected socket. It matches the error to the socket by
+				// address only, so it may be about another probe of the same
+				// target: keep waiting for the reply.
+				logger.Debug("ICMP error for a request to the target", "err", err)
+				icmpErr = err
+				continue
 			}
 			logger.Error("Error reading from socket", "err", err)
 			continue
