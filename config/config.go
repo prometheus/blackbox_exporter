@@ -42,6 +42,12 @@ import (
 	"github.com/prometheus/common/model"
 )
 
+// maxICMPPayloadSize is the largest echo payload that fits in an IPv6 packet:
+// 65535 minus the 8-byte ICMPv6 header. The IPv6 length field does not count
+// the IPv6 header. The limit for IPv4 is 20 bytes lower, but the IP version is
+// only known when the target is resolved.
+const maxICMPPayloadSize = 65527
+
 var (
 	// DefaultModule set default configuration for the Module
 	DefaultModule = Module{
@@ -601,6 +607,13 @@ func (s *ICMPProbe) UnmarshalYAML(unmarshal func(any) error) error {
 
 	if runtime.GOOS == "windows" && s.DontFragment {
 		return errors.New("\"dont_fragment\" is not supported on windows platforms")
+	}
+
+	if s.PayloadSize < 0 {
+		return errors.New("\"payload_size\" cannot be negative")
+	}
+	if s.PayloadSize > maxICMPPayloadSize {
+		return fmt.Errorf("\"payload_size\" cannot exceed %d", maxICMPPayloadSize)
 	}
 
 	if s.TTL < 0 {
