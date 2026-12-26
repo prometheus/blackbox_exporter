@@ -53,6 +53,11 @@ import (
 // timeout of 10s.
 const shutdownTimeout = 30 * time.Second
 
+// readHeaderTimeout bounds how long a client may take to send its request
+// headers, so that stalled clients do not hold connections open forever. It
+// does not limit how long a probe may run.
+const readHeaderTimeout = time.Minute
+
 var (
 	sc = config.NewSafeConfig(prometheus.DefaultRegisterer)
 
@@ -297,7 +302,7 @@ func run() int {
 		w.Write(c)
 	})
 
-	srv := &http.Server{}
+	srv := newServer(readHeaderTimeout)
 	srvc := make(chan struct{})
 	term := make(chan os.Signal, 1)
 	signal.Notify(term, os.Interrupt, syscall.SIGTERM)
@@ -329,6 +334,12 @@ func run() int {
 			return 1
 		}
 	}
+}
+
+// newServer returns the HTTP server of the exporter. The exporter-toolkit does
+// not set any timeouts itself.
+func newServer(readHeaderTimeout time.Duration) *http.Server {
+	return &http.Server{ReadHeaderTimeout: readHeaderTimeout}
 }
 
 func startsOrEndsWithQuote(s string) bool {
