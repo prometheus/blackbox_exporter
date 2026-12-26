@@ -421,6 +421,14 @@ validate_additional_rrs:
 # The service name to query for health status.
 [ service: <string> ]
 
+# Full gRPC server-streaming method to invoke instead of the health check (format: "package.Service/Method").
+# Mutually exclusive with service.
+[ method: <string> ]
+
+# Minimum number of messages that must be received from the server-streaming method before timeout.
+# Requires method to be set. Defaults to 1 when method is set.
+[ min_messages: <int> | default = 1 ]
+
 # The IP protocol of the gRPC probe (ip4, ip6).
 [ preferred_ip_protocol: <string> | default = "ip6"]
 [ ip_protocol_fallback: <boolean> | default = true ]

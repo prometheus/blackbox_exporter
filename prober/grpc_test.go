@@ -30,9 +30,11 @@ import (
 	pconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/promslog"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 
 	"github.com/prometheus/blackbox_exporter/config"
 )
@@ -647,4 +649,307 @@ func TestGRPCAbsentFailedTLS(t *testing.T) {
 	}
 
 	checkAbsentMetrics(absentMetrics, mfs, t)
+}
+
+type testFeedServer interface {
+	Subscribe(stream grpc.ServerStream) error
+}
+
+type testFeedService struct {
+	handler func(stream grpc.ServerStream) error
+}
+
+func (s *testFeedService) Subscribe(stream grpc.ServerStream) error {
+	return s.handler(stream)
+}
+
+var testFeedServiceDesc = grpc.ServiceDesc{
+	ServiceName: "example.v1.Feed",
+	HandlerType: (*testFeedServer)(nil),
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName: "Subscribe",
+			Handler: func(srv any, stream grpc.ServerStream) error {
+				return srv.(testFeedServer).Subscribe(stream)
+			},
+			ServerStreams: true,
+		},
+	},
+}
+
+func startTestStreamServer(t *testing.T, handler func(stream grpc.ServerStream) error) (string, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatalf("Error listening on socket: %s", err)
+	}
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		ln.Close()
+		t.Fatalf("Error retrieving port for socket: %s", err)
+	}
+	s := grpc.NewServer()
+	s.RegisterService(&testFeedServiceDesc, &testFeedService{handler: handler})
+	go func() {
+		if err := s.Serve(ln); err != nil {
+			t.Errorf("failed to serve: %v", err)
+		}
+	}()
+	return port, func() {
+		s.Stop()
+		ln.Close()
+	}
+}
+
+func TestGRPCServerStreamSuccess(t *testing.T) {
+	if os.Getenv("CI") == "true" {
+		t.Skip("skipping; CI is failing on ipv6 dns requests")
+	}
+
+	port, cleanup := startTestStreamServer(t, func(stream grpc.ServerStream) error {
+		req := &grpc_health_v1.HealthCheckRequest{}
+		if err := stream.RecvMsg(req); err != nil {
+			return err
+		}
+		for i := 0; i < 3; i++ {
+			if err := stream.SendMsg(&grpc_health_v1.HealthCheckResponse{
+				Status: grpc_health_v1.HealthCheckResponse_SERVING,
+			}); err != nil {
+				return err
+			}
+		}
+		<-stream.Context().Done()
+		return nil
+	})
+	defer cleanup()
+
+	// Default min_messages (0 -> 1)
+	testCTX, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	registry := prometheus.NewRegistry()
+
+	result := ProbeGRPC(testCTX, "localhost:"+port,
+		config.Module{
+			Timeout: time.Second,
+			GRPC: config.GRPCProbe{
+				IPProtocolFallback: false,
+				Method:             "example.v1.Feed/Subscribe",
+			},
+		}, registry, promslog.NewNopLogger())
+
+	if !result {
+		t.Fatalf("GRPC server-streaming probe failed, expected success")
+	}
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkRegistryResults(map[string]float64{
+		"probe_grpc_ssl":             0,
+		"probe_grpc_status_code":     0,
+		"probe_grpc_stream_messages": 1,
+	}, mfs, t)
+
+	if _, ok := getMetricWithLabels(mfs, "probe_grpc_duration_seconds", map[string]string{"phase": "first_message"}); !ok {
+		t.Errorf("Expected probe_grpc_duration_seconds{phase=\"first_message\"} metric to be present")
+	}
+
+	// Explicit min_messages: 3
+	registry3 := prometheus.NewRegistry()
+	result3 := ProbeGRPC(testCTX, "localhost:"+port,
+		config.Module{
+			Timeout: time.Second,
+			GRPC: config.GRPCProbe{
+				IPProtocolFallback: false,
+				Method:             "/example.v1.Feed/Subscribe",
+				MinMessages:        3,
+			},
+		}, registry3, promslog.NewNopLogger())
+
+	if !result3 {
+		t.Fatalf("GRPC server-streaming probe with min_messages=3 failed, expected success")
+	}
+
+	mfs3, err := registry3.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRegistryResults(map[string]float64{
+		"probe_grpc_status_code":     0,
+		"probe_grpc_stream_messages": 3,
+	}, mfs3, t)
+}
+
+func TestGRPCServerStreamEmptyClose(t *testing.T) {
+	if os.Getenv("CI") == "true" {
+		t.Skip("skipping; CI is failing on ipv6 dns requests")
+	}
+
+	port, cleanup := startTestStreamServer(t, func(stream grpc.ServerStream) error {
+		req := &grpc_health_v1.HealthCheckRequest{}
+		if err := stream.RecvMsg(req); err != nil {
+			return err
+		}
+		// Send headers, then close cleanly without sending any message.
+		if err := stream.SendHeader(metadata.Pairs("x-stream", "empty")); err != nil {
+			return err
+		}
+		return nil
+	})
+	defer cleanup()
+
+	testCTX, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	registry := prometheus.NewRegistry()
+
+	result := ProbeGRPC(testCTX, "localhost:"+port,
+		config.Module{
+			Timeout: time.Second,
+			GRPC: config.GRPCProbe{
+				IPProtocolFallback: false,
+				Method:             "example.v1.Feed/Subscribe",
+			},
+		}, registry, promslog.NewNopLogger())
+
+	if result {
+		t.Fatalf("GRPC server-streaming probe succeeded on empty stream, expected failure")
+	}
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRegistryResults(map[string]float64{
+		"probe_grpc_status_code":     0, // OK status, but 0 messages received
+		"probe_grpc_stream_messages": 0,
+	}, mfs, t)
+}
+
+func TestGRPCServerStreamInsufficientMessages(t *testing.T) {
+	if os.Getenv("CI") == "true" {
+		t.Skip("skipping; CI is failing on ipv6 dns requests")
+	}
+
+	port, cleanup := startTestStreamServer(t, func(stream grpc.ServerStream) error {
+		req := &grpc_health_v1.HealthCheckRequest{}
+		if err := stream.RecvMsg(req); err != nil {
+			return err
+		}
+		return stream.SendMsg(&grpc_health_v1.HealthCheckResponse{
+			Status: grpc_health_v1.HealthCheckResponse_SERVING,
+		})
+	})
+	defer cleanup()
+
+	testCTX, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	registry := prometheus.NewRegistry()
+
+	result := ProbeGRPC(testCTX, "localhost:"+port,
+		config.Module{
+			Timeout: time.Second,
+			GRPC: config.GRPCProbe{
+				IPProtocolFallback: false,
+				Method:             "example.v1.Feed/Subscribe",
+				MinMessages:        3,
+			},
+		}, registry, promslog.NewNopLogger())
+
+	if result {
+		t.Fatalf("GRPC server-streaming probe succeeded with fewer messages than min_messages, expected failure")
+	}
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRegistryResults(map[string]float64{
+		"probe_grpc_status_code":     0,
+		"probe_grpc_stream_messages": 1,
+	}, mfs, t)
+}
+
+func TestGRPCServerStreamTimeoutBeforeMessage(t *testing.T) {
+	if os.Getenv("CI") == "true" {
+		t.Skip("skipping; CI is failing on ipv6 dns requests")
+	}
+
+	port, cleanup := startTestStreamServer(t, func(stream grpc.ServerStream) error {
+		req := &grpc_health_v1.HealthCheckRequest{}
+		if err := stream.RecvMsg(req); err != nil {
+			return err
+		}
+		// Send headers so the stream opens, then hang without sending messages.
+		if err := stream.SendHeader(metadata.Pairs("x-stream", "stalled")); err != nil {
+			return err
+		}
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	})
+	defer cleanup()
+
+	testCTX, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	registry := prometheus.NewRegistry()
+
+	result := ProbeGRPC(testCTX, "localhost:"+port,
+		config.Module{
+			Timeout: 150 * time.Millisecond,
+			GRPC: config.GRPCProbe{
+				IPProtocolFallback: false,
+				Method:             "example.v1.Feed/Subscribe",
+			},
+		}, registry, promslog.NewNopLogger())
+
+	if result {
+		t.Fatalf("GRPC server-streaming probe succeeded on stalled stream, expected failure")
+	}
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRegistryResults(map[string]float64{
+		"probe_grpc_status_code":     float64(codes.DeadlineExceeded),
+		"probe_grpc_stream_messages": 0,
+	}, mfs, t)
+}
+
+func TestGRPCServerStreamErrorStatus(t *testing.T) {
+	if os.Getenv("CI") == "true" {
+		t.Skip("skipping; CI is failing on ipv6 dns requests")
+	}
+
+	port, cleanup := startTestStreamServer(t, func(stream grpc.ServerStream) error {
+		return status.Error(codes.PermissionDenied, "denied")
+	})
+	defer cleanup()
+
+	testCTX, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	registry := prometheus.NewRegistry()
+
+	result := ProbeGRPC(testCTX, "localhost:"+port,
+		config.Module{
+			Timeout: time.Second,
+			GRPC: config.GRPCProbe{
+				IPProtocolFallback: false,
+				Method:             "example.v1.Feed/Subscribe",
+			},
+		}, registry, promslog.NewNopLogger())
+
+	if result {
+		t.Fatalf("GRPC server-streaming probe succeeded on error status, expected failure")
+	}
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRegistryResults(map[string]float64{
+		"probe_grpc_status_code":     float64(codes.PermissionDenied),
+		"probe_grpc_stream_messages": 0,
+	}, mfs, t)
 }

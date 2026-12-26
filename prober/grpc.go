@@ -15,6 +15,9 @@ package prober
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/url"
@@ -27,7 +30,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -78,6 +83,94 @@ func (c *gRPCHealthCheckClient) Check(ctx context.Context, service string, md me
 	return false, returnStatus.Code(), nil, "", err
 }
 
+// rawFrame holds raw protobuf-encoded bytes for generic gRPC stream probing.
+type rawFrame struct {
+	data []byte
+}
+
+// rawCodec implements encoding.CodecV2 to send and receive raw protobuf frames
+// without requiring compiled protobuf message types on the client side.
+type rawCodec struct{}
+
+var _ encoding.CodecV2 = rawCodec{}
+
+func (rawCodec) Marshal(v any) (mem.BufferSlice, error) {
+	f, ok := v.(*rawFrame)
+	if !ok {
+		return nil, fmt.Errorf("failed to marshal: unexpected type %T", v)
+	}
+	if len(f.data) == 0 {
+		return nil, nil
+	}
+	return mem.BufferSlice{mem.SliceBuffer(f.data)}, nil
+}
+
+func (rawCodec) Unmarshal(data mem.BufferSlice, v any) error {
+	f, ok := v.(*rawFrame)
+	if !ok {
+		return fmt.Errorf("failed to unmarshal: unexpected type %T", v)
+	}
+	f.data = data.Materialize()
+	return nil
+}
+
+func (rawCodec) Name() string {
+	return "proto"
+}
+
+func checkServerStream(ctx context.Context, conn *grpc.ClientConn, method string, minMessages int, md metadata.MD) (bool, codes.Code, *peer.Peer, int, time.Duration, error) {
+	if minMessages <= 0 {
+		minMessages = 1
+	}
+
+	fullMethod := method
+	if !strings.HasPrefix(fullMethod, "/") {
+		fullMethod = "/" + fullMethod
+	}
+
+	streamCtx, cancel := context.WithCancel(metadata.NewOutgoingContext(ctx, md))
+	defer cancel()
+
+	start := time.Now()
+	serverPeer := new(peer.Peer)
+	streamDesc := &grpc.StreamDesc{ServerStreams: true}
+	stream, err := conn.NewStream(streamCtx, streamDesc, fullMethod, grpc.ForceCodecV2(rawCodec{}), grpc.Peer(serverPeer))
+	if err != nil {
+		returnStatus, _ := status.FromError(err)
+		return false, returnStatus.Code(), nil, 0, 0, err
+	}
+
+	if err := stream.SendMsg(&rawFrame{}); err != nil && !errors.Is(err, io.EOF) {
+		returnStatus, _ := status.FromError(err)
+		return false, returnStatus.Code(), serverPeer, 0, 0, err
+	}
+	if err := stream.CloseSend(); err != nil && !errors.Is(err, io.EOF) {
+		returnStatus, _ := status.FromError(err)
+		return false, returnStatus.Code(), serverPeer, 0, 0, err
+	}
+
+	var (
+		received        int
+		firstMessageDur time.Duration
+	)
+	for received < minMessages {
+		frame := &rawFrame{}
+		if err := stream.RecvMsg(frame); err != nil {
+			if errors.Is(err, io.EOF) {
+				return false, codes.OK, serverPeer, received, firstMessageDur, fmt.Errorf("gRPC server stream closed after %d message(s), expected at least %d", received, minMessages)
+			}
+			returnStatus, _ := status.FromError(err)
+			return false, returnStatus.Code(), serverPeer, received, firstMessageDur, err
+		}
+		received++
+		if received == 1 {
+			firstMessageDur = time.Since(start)
+		}
+	}
+
+	return true, codes.OK, serverPeer, received, firstMessageDur, nil
+}
+
 func ProbeGRPC(ctx context.Context, target string, module config.Module, registry *prometheus.Registry, logger *slog.Logger) (success bool) {
 	var (
 		durationGaugeVec = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -99,6 +192,11 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 			Name: "probe_grpc_healthcheck_response",
 			Help: "Response HealthCheck response",
 		}, []string{"serving_status"})
+
+		streamMessagesGauge = prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "probe_grpc_stream_messages",
+			Help: "Number of messages received on the gRPC stream",
+		})
 
 		probeSSLEarliestCertExpiryGauge = prometheus.NewGauge(sslEarliestCertExpiryGaugeOpts)
 
@@ -123,7 +221,11 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 	registry.MustRegister(durationGaugeVec)
 	registry.MustRegister(isSSLGauge)
 	registry.MustRegister(statusCodeGauge)
-	registry.MustRegister(healthCheckResponseGaugeVec)
+	if module.GRPC.Method != "" {
+		registry.MustRegister(streamMessagesGauge)
+	} else {
+		registry.MustRegister(healthCheckResponseGaugeVec)
+	}
 
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
 		target = "http://" + target
@@ -189,17 +291,36 @@ func ProbeGRPC(ctx context.Context, target string, module config.Module, registr
 		logger.Error("did not connect", "err", err)
 		return false
 	}
-
-	client := NewGrpcHealthCheckClient(conn)
 	defer conn.Close()
-	ok, statusCode, serverPeer, servingStatus, err := client.Check(ctx, module.GRPC.Service, md)
-	durationGaugeVec.WithLabelValues("check").Add(time.Since(checkStart).Seconds())
 
-	for servingStatusName := range grpc_health_v1.HealthCheckResponse_ServingStatus_value {
-		healthCheckResponseGaugeVec.WithLabelValues(servingStatusName).Set(float64(0))
-	}
-	if servingStatus != "" {
-		healthCheckResponseGaugeVec.WithLabelValues(servingStatus).Set(float64(1))
+	var (
+		ok         bool
+		statusCode codes.Code
+		serverPeer *peer.Peer
+	)
+	if module.GRPC.Method != "" {
+		var (
+			received        int
+			firstMessageDur time.Duration
+		)
+		ok, statusCode, serverPeer, received, firstMessageDur, err = checkServerStream(ctx, conn, module.GRPC.Method, module.GRPC.MinMessages, md)
+		durationGaugeVec.WithLabelValues("check").Add(time.Since(checkStart).Seconds())
+		if received > 0 {
+			durationGaugeVec.WithLabelValues("first_message").Add(firstMessageDur.Seconds())
+		}
+		streamMessagesGauge.Set(float64(received))
+	} else {
+		client := NewGrpcHealthCheckClient(conn)
+		var servingStatus string
+		ok, statusCode, serverPeer, servingStatus, err = client.Check(ctx, module.GRPC.Service, md)
+		durationGaugeVec.WithLabelValues("check").Add(time.Since(checkStart).Seconds())
+
+		for servingStatusName := range grpc_health_v1.HealthCheckResponse_ServingStatus_value {
+			healthCheckResponseGaugeVec.WithLabelValues(servingStatusName).Set(float64(0))
+		}
+		if servingStatus != "" {
+			healthCheckResponseGaugeVec.WithLabelValues(servingStatus).Set(float64(1))
+		}
 	}
 
 	if serverPeer != nil {

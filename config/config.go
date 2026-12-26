@@ -336,6 +336,8 @@ type HTTPProbe struct {
 
 type GRPCProbe struct {
 	Service             string           `yaml:"service,omitempty" json:"service,omitempty"`
+	Method              string           `yaml:"method,omitempty" json:"method,omitempty"`
+	MinMessages         int              `yaml:"min_messages,omitempty" json:"min_messages,omitempty"`
 	TLS                 bool             `yaml:"tls,omitempty" json:"tls,omitempty"`
 	TLSConfig           config.TLSConfig `yaml:"tls_config,omitempty" json:"tls_config,omitzero"`
 	CheckRevoked        bool             `yaml:"check_revoked,omitempty" json:"check_revoked,omitempty"`
@@ -518,6 +520,22 @@ func (s *GRPCProbe) UnmarshalYAML(unmarshal func(any) error) error {
 	}
 	if s.CheckRevoked && !s.TLS {
 		return errors.New("check_revoked cannot be used when tls is false")
+	}
+	if s.MinMessages < 0 {
+		return errors.New("min_messages cannot be negative")
+	}
+	if s.MinMessages > 0 && s.Method == "" {
+		return errors.New("min_messages requires method to be set")
+	}
+	if s.Method != "" {
+		if s.Service != "" {
+			return errors.New("service and method are mutually exclusive")
+		}
+		trimmed := strings.TrimPrefix(s.Method, "/")
+		svc, rpc, ok := strings.Cut(trimmed, "/")
+		if !ok || svc == "" || rpc == "" || strings.Contains(rpc, "/") {
+			return fmt.Errorf("invalid gRPC method %q: expected format \"service/method\"", s.Method)
+		}
 	}
 	return nil
 }

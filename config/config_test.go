@@ -388,3 +388,119 @@ modules:
 		t.Errorf("Expected username 'myuser', got '%s'", module.Websocket.HTTPClientConfig.BasicAuth.Username)
 	}
 }
+
+func TestGRPCServerStreamConfig(t *testing.T) {
+	tests := []struct {
+		name            string
+		yaml            string
+		wantErr         string
+		wantMethod      string
+		wantMinMessages int
+	}{
+		{
+			name: "valid method with default min_messages",
+			yaml: `
+modules:
+  grpc_stream:
+    prober: grpc
+    grpc:
+      method: "example.v1.Feed/Subscribe"
+`,
+			wantMethod:      "example.v1.Feed/Subscribe",
+			wantMinMessages: 0,
+		},
+		{
+			name: "valid method with leading slash and min_messages",
+			yaml: `
+modules:
+  grpc_stream:
+    prober: grpc
+    grpc:
+      method: "/example.v1.Feed/Subscribe"
+      min_messages: 3
+`,
+			wantMethod:      "/example.v1.Feed/Subscribe",
+			wantMinMessages: 3,
+		},
+		{
+			name: "negative min_messages",
+			yaml: `
+modules:
+  grpc_stream:
+    prober: grpc
+    grpc:
+      method: "example.v1.Feed/Subscribe"
+      min_messages: -1
+`,
+			wantErr: "min_messages cannot be negative",
+		},
+		{
+			name: "min_messages without method",
+			yaml: `
+modules:
+  grpc_stream:
+    prober: grpc
+    grpc:
+      min_messages: 2
+`,
+			wantErr: "min_messages requires method to be set",
+		},
+		{
+			name: "service and method mutually exclusive",
+			yaml: `
+modules:
+  grpc_stream:
+    prober: grpc
+    grpc:
+      service: "my.service"
+      method: "example.v1.Feed/Subscribe"
+`,
+			wantErr: "service and method are mutually exclusive",
+		},
+		{
+			name: "invalid method missing slash",
+			yaml: `
+modules:
+  grpc_stream:
+    prober: grpc
+    grpc:
+      method: "InvalidMethod"
+`,
+			wantErr: `invalid gRPC method "InvalidMethod": expected format "service/method"`,
+		},
+		{
+			name: "invalid method extra slash",
+			yaml: `
+modules:
+  grpc_stream:
+    prober: grpc
+    grpc:
+      method: "a/b/c"
+`,
+			wantErr: `invalid gRPC method "a/b/c": expected format "service/method"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config
+			err := yaml.Unmarshal([]byte(tc.yaml), &cfg)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("yaml.Unmarshal() error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("yaml.Unmarshal() unexpected error: %v", err)
+			}
+			mod := cfg.Modules["grpc_stream"]
+			if mod.GRPC.Method != tc.wantMethod {
+				t.Errorf("Method = %q, want %q", mod.GRPC.Method, tc.wantMethod)
+			}
+			if mod.GRPC.MinMessages != tc.wantMinMessages {
+				t.Errorf("MinMessages = %d, want %d", mod.GRPC.MinMessages, tc.wantMinMessages)
+			}
+		})
+	}
+}
