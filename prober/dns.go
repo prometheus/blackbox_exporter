@@ -288,7 +288,7 @@ func ProbeDNS(ctx context.Context, target string, module config.Module, registry
 		}
 		probeDNSAnswerMinTTLGauge := prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "probe_dns_answer_min_ttl_seconds",
-			Help: "Returns the smallest TTL, in seconds, among the records in the answer section",
+			Help: "Returns the smallest TTL, in seconds, among the records in the answer section. Absent if the answer is empty",
 		})
 		registry.MustRegister(probeDNSAnswerMinTTLGauge)
 		probeDNSAnswerMinTTLGauge.Set(float64(minTTL))

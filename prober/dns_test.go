@@ -661,18 +661,23 @@ func TestDNSMetrics(t *testing.T) {
 func mixedTTLDNSHandler(w dns.ResponseWriter, r *dns.Msg) {
 	m := new(dns.Msg)
 	m.SetReply(r)
-	if r.Question[0].Name == "example.com." {
-		for _, rr := range []string{
+	var answers []string
+	switch r.Question[0].Name {
+	case "example.com.":
+		answers = []string{
 			"example.com. 300 IN CNAME www.example.com.",
 			"www.example.com. 60 IN A 127.0.0.1",
 			"www.example.com. 60 IN A 127.0.0.2",
-		} {
-			a, err := dns.NewRR(rr)
-			if err != nil {
-				panic(err)
-			}
-			m.Answer = append(m.Answer, a)
 		}
+	case "single.example.com.":
+		answers = []string{"single.example.com. 120 IN A 127.0.0.1"}
+	}
+	for _, rr := range answers {
+		a, err := dns.NewRR(rr)
+		if err != nil {
+			panic(err)
+		}
+		m.Answer = append(m.Answer, a)
 	}
 	if err := w.WriteMsg(m); err != nil {
 		panic(err)
@@ -689,6 +694,7 @@ func TestDNSAnswerMinTTL(t *testing.T) {
 		wantFound bool
 	}{
 		{"example.com", 60, true},
+		{"single.example.com", 120, true},
 		{"empty.example.com", 0, false},
 	}
 
