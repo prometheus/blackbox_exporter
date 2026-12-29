@@ -61,13 +61,19 @@ func TestKeySecurityStrength(t *testing.T) {
 		want   int
 		wantOK bool
 	}{
-		{"RSA 512", rsaKeyOfSize(512), 0, true},
+		{"RSA 512", rsaKeyOfSize(512), 56, true},
 		{"RSA 1024", rsaKeyOfSize(1024), 80, true},
+		// The common modulus sizes of NIST SP 800-56B Rev. 2, Table 4.
 		{"RSA 2048", rsaKeyOfSize(2048), 112, true},
 		{"RSA 3072", rsaKeyOfSize(3072), 128, true},
-		{"RSA 4096", rsaKeyOfSize(4096), 128, true},
-		{"RSA 7680", rsaKeyOfSize(7680), 192, true},
-		{"RSA 15360", rsaKeyOfSize(15360), 256, true},
+		{"RSA 4096", rsaKeyOfSize(4096), 152, true},
+		{"RSA 6144", rsaKeyOfSize(6144), 176, true},
+		{"RSA 8192", rsaKeyOfSize(8192), 200, true},
+		// Not in Table 4. The formula rates them above the 192 and 256 that
+		// NIST SP 800-57 Part 1 Rev. 5, Table 2 lists for these sizes.
+		{"RSA 7680", rsaKeyOfSize(7680), 200, true},
+		{"RSA 15360", rsaKeyOfSize(15360), 264, true},
+		{"RSA modulus too short to rate", rsaKeyOfSize(1), 0, true},
 		{"P-224", &ecdsa.PublicKey{Curve: elliptic.P224()}, 112, true},
 		{"P-256", &ecdsa.PublicKey{Curve: elliptic.P256()}, 128, true},
 		{"P-384", &ecdsa.PublicKey{Curve: elliptic.P384()}, 192, true},
@@ -111,7 +117,7 @@ func TestGetChainSecurityStrength(t *testing.T) {
 			state: tls.ConnectionState{
 				VerifiedChains: [][]*x509.Certificate{{p384, p384, rsa2048}, {p384, p384, rsa4096}},
 			},
-			want: 128, wantOK: true,
+			want: 152, wantOK: true,
 		},
 		{
 			name: "verified chains take precedence over peer certificates",

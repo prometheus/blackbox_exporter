@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -111,9 +112,14 @@ func getTLSKeyExchange(state *tls.ConnectionState) string {
 }
 
 // keySecurityStrength estimates the classical security strength in bits of a
-// certificate public key using the bands of NIST SP 800-57 Part 1 Rev. 5,
-// Table 2. Keys below the smallest band are rated 0. It returns false for key
-// types it cannot rate.
+// certificate public key. RSA keys use the formula of NIST SP 800-56B Rev. 2,
+// Appendix D, which rates the common modulus sizes between the bands of
+// NIST SP 800-57 Part 1 Rev. 5, Table 2 (RSA 4096 as 152, not 128). Elliptic
+// curve keys use the bands of that Table 2, and keys below its smallest band
+// are rated 0. It returns false for key types it cannot rate.
+//
+// SP 800-57 Part 1 Rev. 5, Table 2 is on page 54 of
+// https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-57pt1r5.pdf
 //
 // In December 2026 the German BSI warned that new, not yet validated
 // cryptanalysis results could bring 256-bit and 384-bit elliptic curves below
@@ -122,7 +128,7 @@ func getTLSKeyExchange(state *tls.ConnectionState) string {
 func keySecurityStrength(pub any) (int, bool) {
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
-		return strengthFromBands(k.N.BitLen(), [...]int{1024, 2048, 3072, 7680, 15360}), true
+		return rsaSecurityStrength(k.N.BitLen()), true
 	case *ecdsa.PublicKey:
 		return strengthFromBands(k.Curve.Params().BitSize, [...]int{160, 224, 256, 384, 512}), true
 	case ed25519.PublicKey:
@@ -130,6 +136,25 @@ func keySecurityStrength(pub any) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// rsaSecurityStrength estimates the strength of an RSA modulus of the given
+// length with the formula of NIST SP 800-56B Rev. 2, Appendix D, rounded to
+// the nearest multiple of 8 as that appendix does. It gives 112 for 2048 bits,
+// 128 for 3072 and 152 for 4096, as listed in its Table 4. Appendix D is on
+// page 117 of
+// https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Br2.pdf
+//
+// With x = bits × ln 2, the appendix writes the formula as
+// (1.923 × ∛x × ∛(ln x)² − 4.69) / ln 2; the two cube roots are merged here.
+func rsaSecurityStrength(bits int) int {
+	x := float64(bits) * math.Ln2
+	lnX := math.Log(x)
+	e := (1.923*math.Cbrt(x*lnX*lnX) - 4.69) / math.Ln2
+	if !(e > 0) {
+		return 0
+	}
+	return 8 * int(math.Round(e/8))
 }
 
 // strengthFromBands maps a key size to the strength of the highest band whose
