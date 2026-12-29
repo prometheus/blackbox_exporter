@@ -201,11 +201,12 @@ func TestTCPConnectionWithTLS(t *testing.T) {
 
 	// Check values
 	expectedResults := map[string]float64{
-		"probe_ssl_earliest_cert_expiry": float64(certExpiry.Unix()),
-		"probe_ssl_last_chain_info":      1,
-		"probe_tls_version_info":         1,
-		"probe_tls_cipher_info":          1,
-		"probe_tls_key_exchange_info":    1,
+		"probe_ssl_earliest_cert_expiry":         float64(certExpiry.Unix()),
+		"probe_ssl_last_chain_info":              1,
+		"probe_ssl_chain_security_strength_bits": 112,
+		"probe_tls_version_info":                 1,
+		"probe_tls_cipher_info":                  1,
+		"probe_tls_key_exchange_info":            1,
 	}
 	checkRegistryResults(expectedResults, mfs, t)
 }
@@ -329,6 +330,7 @@ func TestTCPConnectionWithTLSAndVerifiedCertificateChain(t *testing.T) {
 		"probe_ssl_earliest_cert_expiry":                float64(olderRootCertExpiry.Unix()),
 		"probe_ssl_last_chain_expiry_timestamp_seconds": float64(serverCertExpiry.Unix()),
 		"probe_ssl_last_chain_info":                     1,
+		"probe_ssl_chain_security_strength_bits":        112,
 		"probe_tls_version_info":                        1,
 	}
 	checkRegistryResults(expectedResults, mfs, t)
